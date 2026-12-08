@@ -1,135 +1,84 @@
-# Bike-Share Demand Planner with Explainable Forecasts
+# Bike-Share Demand Planner
 
-## Overview
+Rolling 24-hour bike-share expected rentals (demand estimate) with plain-language explanations, empirical daily uncertainty ranges, and strict no-leakage evaluation on the UCI Bike Sharing dataset.
 
-A CPU-based forecasting and decision-support application that estimates hourly bike rentals for the next 24 hours and explains the estimate in plain language. It helps bike-share operators see when demand is likely to build and how uncertain the estimate is.
+[**Live demo**](https://bikedemandforecasting.streamlit.app/) &nbsp;|&nbsp; ![Tests Passing](https://img.shields.io/badge/tests-35%20passing-5FB37A) &nbsp;|&nbsp; ![License: MIT](https://img.shields.io/badge/license-MIT-4F9D8F)
 
-The forecast is an **expected rentals (demand estimate)**. The dataset contains hourly rental totals only, not station inventory, so the application does not say how many bikes to stock, prepare, move or rebalance.
+| Normal day (`2012-12-04`) | Christmas Day (`2012-12-25`, Low confidence) | Mobile (`390 px`) |
+|---|---|---|
+| ![Normal day forecast card](docs/screenshots/glance_normal_day.png) | ![Christmas Day low confidence card](docs/screenshots/glance_25dec.png) | ![Mobile 390px view](docs/screenshots/mobile_390px.png) |
 
-The Streamlit application provides a historical evaluation of the final 28 days of the UCI Bike Sharing Dataset (4 to 31 December 2012). It displays precomputed rolling forecasts, 10th to 90th percentile prediction ranges, actual rental counts for retrospective comparison, model-specific explanations and a clear summary for each day.
+> **Demand estimate only:** The UCI dataset contains hourly system-wide rental totals, not station inventory. Every forecast is an **expected rentals (demand estimate)**, never an instruction on how many bikes to stock or move.
 
-## Which weather input do the headline results use?
+---
 
-**The headline MAE, RMSE and range coverage use only information that is available at forecast time:**
+## Headline Results (Held-Out Test: 4 to 31 December 2012, 28 Days / 670 Observed Hours)
 
-- calendar and holiday flags (known in advance),
-- rental counts that are at least 24 hours old, plus a normal-day baseline and last normal-day lag,
-- learned past holiday ratios from earlier dates only, and
-- **previous-day weather persistence**: the last weather observed before midnight is carried forward as the weather input for the whole target day. There is no real weather forecast in this dataset, so this is the only weather a real operator would have.
+The headline model uses **calendar, holiday, and historical rental features only** (no weather input). This choice was made strictly on pre-test validation data (6 Nov to 3 Dec 2012), where LightGBM calendar-and-holidays beat previous-day weather persistence (**45.53 vs 48.71 validation MAE**).
 
-A second version, **"simulated weather forecast, offline experiment"**, adds seeded random noise to the **true** weather of the forecast day. A real operator would not have the true weather in advance, so this version is **not** available at forecast time. It is run for comparison only and is shown in a **separate table**; it is never used for headline numbers.
+| Model | Val MAE | Test MAE | Test RMSE | Hourly 80% coverage | Daily 80% coverage | MAE vs. baseline | CPU time |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **LightGBM (selected)** | **45.53** | **41.50** | **64.84** | 74.33% (498/670) | 71.43% (20/28) | **+33.99%** | 4.01 s |
+| AutoReg | 57.87 | 51.61 | 84.59 | 80.30% (538/670) | 78.57% (22/28) | +17.91% | 0.33 s |
+| Seasonal Naive (baseline) | 80.53 | 62.88 | 110.18 | 86.27% (578/670) | 82.14% (23/28) | 0.00% | 0.11 s |
 
-### Side by side (held-out test, 4 to 31 December 2012, 670 observed hours)
+- **Daily 80% range:** Built from each model's own empirical 10th and 90th percentile **day-total residuals** on the validation period (not by summing hourly bounds), widened when fewer than 8 similar calendar days existed in past data.
+- **Honest coverage note:** LightGBM's daily coverage (71.43%, 20/28 days) and hourly coverage (74.33%, 498/670 hours) are below the 80% target on this 28-day test period, so treat the range as an approximate guide.
 
-| Weather input | Available at forecast time? | LightGBM MAE | LightGBM RMSE | LightGBM range coverage | AutoReg MAE | AutoReg RMSE | AutoReg range coverage |
-|---|---|---:|---:|---:|---:|---:|---:|
-| **Previous-day weather persistence (headline)** | Yes | **45.76** | **74.26** | 78.06% | **50.95** | **83.60** | 81.34% |
-| Calendar and holidays only (no weather) | Yes | 41.50 | 64.84 | 74.33% | 51.61 | 84.59 | 80.30% |
-| *Simulated weather forecast, offline experiment* | **No** (starts from true weather) | *36.14* | *57.05* | *77.16%* | *49.50* | *79.12* | *79.40%* |
+### Weather Experiments Side by Side
 
-Validation period (6 November to 3 December 2012), same three versions:
+| Weather input | Forecast-time only? | LightGBM Val MAE | LightGBM Test MAE | LightGBM Test RMSE | LightGBM 24 Dec | LightGBM 25 Dec |
+|---|---|---:|---:|---:|---:|---:|
+| **Calendar and holidays only (headline)** | Yes | **45.53** | **41.50** | **64.84** | 2,906 | 1,443 |
+| Previous-day weather persistence (experiment) | Yes | 48.71 | 45.76 | 74.26 | 2,605 | 1,274 |
+| *Simulated weather forecast, offline experiment* | **No** (uses true weather + noise) | *40.96* | *36.14* | *57.05* | *2,274* | *1,357* |
 
-| Weather input | LightGBM MAE | LightGBM RMSE | AutoReg MAE | AutoReg RMSE |
-|---|---:|---:|---:|---:|
-| Previous-day weather persistence (headline) | 48.71 | 83.75 | 57.58 | 90.32 |
-| Calendar and holidays only (no weather) | 45.53 | 80.17 | 57.87 | 90.75 |
-| *Simulated weather forecast, offline experiment* | *40.96* | *66.81* | *58.20* | *88.96* |
+- **Previous-day weather persistence** helps Christmas Day (`1,274` vs `1,443` against `1,013` actual), but is worse overall on both validation (`48.71` vs `45.53`) and held-out test (`45.76` vs `41.50`).
+- **Simulated weather forecast (offline experiment)** starts from true target-day weather plus seeded 24-hour forecast noise (`seed = 42`; temp SD `0.05`, hum SD `0.10`, wind SD `0.09`, sky exact `82%`). It is not available at forecast time and is never used for headline numbers.
 
-Noise sizes used by the offline experiment (dataset's 0 to 1 scales, seed 42): temperature SD 0.05 (about 2 °C), humidity SD 0.10 (about 10 percentage points), wind speed SD 0.09 (about 6 km/h), sky category correct 82% of the time and one category off 9% each way.
+### Holiday Benchmark & Christmas Results
 
-## Dataset and Evaluation Split
+- **13 pre-test holidays (expanding window, [holiday_evaluation.csv](holiday_evaluation.csv)):** The holiday fix (`log1p` target, holiday-aware lags, learned past holiday ratios, and holiday sample weights) reduced LightGBM mean holiday MAE from **64.74 to 55.31** and moved mean forecast-over-actual ratio from **1.20 to 0.96**.
+- **Christmas Day (25 Dec 2012, actual 1,013):** Headline LightGBM predicts **1,443** (daily 80% range `0 to 3,635`, actual inside the range, tagged `Low confidence` with only `1` earlier Christmas in past data).
+- **Christmas Eve (24 Dec 2012, actual 920):** Still overestimated at **2,906** (headline) and **2,605** (previous-day weather experiment), with actual demand below the daily 80% range (`1,954 to 4,051`).
+- **Tradeoff note:** On the previous-day weather experiment, the Christmas fix slightly worsened overall RMSE (`72.48` to `74.26`) while improving MAE (`46.20` to `45.76`). On the calendar-and-holidays headline model, both MAE (`41.50`) and RMSE (`64.84`) improved.
 
-**Source:** [UCI Bike Sharing Dataset](https://archive.ics.uci.edu/dataset/275/bike+sharing+dataset), hourly records (`hour.csv`) and daily calendar (`day.csv`) from 2011 to 2012.
+---
 
-| Item | Details |
-|---|---|
-| Original hourly records | 17,379 |
-| Missing hourly timestamps | 165 |
-| Initial training period | 1 January 2011 to 5 November 2012 |
-| Validation period | 6 November to 3 December 2012 |
-| Final training period | 1 January 2011 to 3 December 2012 |
-| Held-out test period | 4 to 31 December 2012 (28 days) |
-| Forecast horizon | 24 hours, rolling |
-| Test predictions per model | 672 |
-| Observed test hours evaluated | 670 |
-
-## Forecasting Models
-
-| Model | Method |
-|---|---|
-| Seasonal Naive (unchanged baseline) | Copies the same hour's rental count from the previous week (168-hour lag). If unavailable, uses the most recent matching weekday and hour. |
-| LightGBM | Gradient-boosted trees trained on `log1p(rentals)` with holiday sample weights, calendar and holiday features, holiday-aware lags, learned past holiday ratios and previous-day weather. |
-| Seasonal AutoReg | Autoregression on rental counts 24, 48, 168 and 336 hours earlier, plus holiday flags, working day and previous-day weather as extra inputs. |
-
-### Holiday fix (Phase 1)
-
-On a holiday, "same hour last week" is a normal day, and trees trained on raw rental counts struggled to scale a holiday far below recent weeks. On validation and pre-test holidays only, we added:
-1. Multiplicative target (`log1p(rentals)`), converted back with `expm1`.
-2. Holiday-aware lags: whether the prior day or prior week was a holiday, plus a last-normal-day lag and 4-day normal-day baseline.
-3. Learned past holiday ratios computed strictly from earlier dates via expanding time-based cross validation.
-4. Higher sample weight on holidays (3.0) and holiday weeks (1.8).
-5. Rarity-scaled prediction ranges that widen automatically when fewer than 8 similar calendar days existed in past data.
-
-## Model Comparison and Selection
-
-### Validation results (headline version)
-
-| Model | MAE | RMSE |
-|---|---:|---:|
-| Seasonal Naive | 80.53 | 126.89 |
-| LightGBM | **48.71** | **83.75** |
-| AutoReg | 57.58 | 90.32 |
-
-### Held-out test results, all 28 days (headline version)
-
-| Model | MAE | RMSE | 80% range coverage | Avg. hourly range width | CPU time | MAE reduction vs. baseline |
-|---|---:|---:|---:|---:|---:|---:|
-| Seasonal Naive | 62.88 | 110.18 | 86.27% (578/670) | 243.01 | 0.0856 s | — |
-| LightGBM | **45.76** | **74.26** | 78.06% (523/670) | 124.89 | 2.9806 s | **27.22%** |
-| AutoReg | 50.95 | 83.60 | 81.34% (545/670) | 171.96 | 0.3341 s | 18.96% |
-
-**Selected model: LightGBM.** Selected on pre-test validation data before test evaluation. Total CPU time for training plus 28-day rolling forecasts across all 3 models is 3.40 s (well under the 600 s limit).
-
-See [model_comparison.csv](model_comparison.csv), [validation_comparison.csv](validation_comparison.csv), [weather_variant_comparison.csv](weather_variant_comparison.csv) and [holiday_evaluation.csv](holiday_evaluation.csv).
-
-## Forecast Reliability and Christmas Results
-
-Christmas week is the hardest period. LightGBM (headline) forecasts around Christmas:
-
-| Date | Actual rentals (23 of 24 hours observed) | Original project | Before Phase 1 | **After Phase 1** | After Phase 1: 80% daily range |
-|---|---:|---:|---:|---:|---|
-| 24 Dec 2012 (Christmas Eve) | 920 | 4,582 | 3,071 | **2,605** | 1,673 to 4,540 |
-| 25 Dec 2012 (Christmas Day) | 1,013 | 2,636 | 2,009 | **1,274** | 370 to 6,681 |
-
-Christmas Day improved sharply from 2,009 (2.0 times actual) to **1,274** (1.26 times actual), with the actual well inside the 80% range. Christmas Eve improved from 3,071 to 2,605, though the actual (920) remains below the range because only one earlier Christmas Eve existed in past data. Both days keep a **Low** confidence tag and show the exact count of similar days seen in training.
-
-## Explainability and Validation
-
-Explanations come from SHAP TreeExplainer (LightGBM), learned coefficients (AutoReg) and source timestamps (Seasonal Naive). 38 counterfactual checks across 6 days (including 24, 25 and 26 December) all supported the stated direction (38 of 38). [test_leakage.py](test_leakage.py), [test_consistency.py](test_consistency.py) and [test_app.py](test_app.py) verify zero future leakage, file consistency and app stability.
-
-## Run the Application
+## How to Run and Reproduce
 
 ```bash
 git clone https://github.com/VigneshwarRamadoss/Bike-Demand.git
 cd Bike-Demand
 python -m venv .venv
-.venv\Scripts\activate
+.venv\Scripts\activate          # Windows (macOS/Linux: source .venv/bin/activate)
 python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ```
 
-## Reproduce the Forecasting Pipeline and Tests
+To rerun the full pipeline, verify exact metric reproducibility, and run all automated tests:
 
 ```bash
 python -m pip install -r requirements-training.txt -r requirements.txt
-python forecast_pipeline.py
-python -m pytest -v
+python reproduce.py             # reruns pipeline in a temp dir and prints PASS/FAIL per metric
+python -m pytest -v             # leakage, consistency, and app smoke tests
 ```
+
+---
+
+## Honest Limits
+
+- **No live weather forecast:** The UCI dataset has no archived historical weather forecasts, so the headline model uses calendar, holiday, and historical rental features only. Unexpected storms or heatwaves are not captured in advance.
+- **Rare holidays remain hard:** Only 1 earlier Christmas and 1 earlier Christmas Eve existed in past data. Christmas Eve (`2,906` vs `920` actual) is still overestimated.
+- **Range coverage is below 80%:** LightGBM's daily range covered `71.43%` (`20/28` days) and hourly range covered `74.33%` (`498/670` hours) over the 28-day test period.
+- **Demand estimate only:** No station-level inventory exists in the data. Check station stock before moving bikes.
 
 ## Demo Video
 
 **Video:** [REPLACE WITH FINAL VIDEO LINK OR MP4 FILENAME]
 
-The 3–5 minute demonstration covers a normal day, model switching, an unusual day, model comparison and tuning, explanation validation, and the leakage-prevention strategy.
+See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for the spoken walkthrough plan.
 
-See [DEMO_SCRIPT.md](DEMO_SCRIPT.md) for the recording plan.
+## License
+
+Released under the [MIT License](LICENSE).

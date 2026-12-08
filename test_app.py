@@ -23,6 +23,9 @@ def app():
 
 def test_initial_load_and_tabs(app):
     assert [t.label for t in app.tabs] == ["Demand planner", "Model comparison", "Explanation validation"]
+    html_blocks = " ".join(m.value for m in app.markdown)
+    assert "Forecast for Tue 04 Dec 2012" in html_blocks
+    assert "Tomorrow at a glance" not in html_blocks
 
 
 @pytest.mark.parametrize("day", [datetime.date(2012, 12, 4), datetime.date(2012, 12, 24), datetime.date(2012, 12, 25)])
@@ -37,7 +40,7 @@ def test_day_and_model_combinations(app, day, model):
 def test_glance_card_wording_on_christmas(app):
     app.date_input[0].set_value(datetime.date(2012, 12, 25)).run()
     html_blocks = " ".join(m.value for m in app.markdown)
-    assert "Tomorrow at a glance" in html_blocks
+    assert "Forecast for Tue 25 Dec 2012 (Christmas Day)" in html_blocks
     assert "Low confidence" in html_blocks
     assert "Expected rentals (demand estimate)" in html_blocks
     assert "Top 3 peak hours" in html_blocks
@@ -45,6 +48,7 @@ def test_glance_card_wording_on_christmas(app):
     assert "Why this forecast" in html_blocks
     assert "How good is this model" in html_blocks
     lowered = html_blocks.lower()
+    assert "rentals rentals" not in lowered
     assert "bikes to prepare" not in lowered and "bikes to stock" not in lowered and "bikes to rebalance" not in lowered
 
 

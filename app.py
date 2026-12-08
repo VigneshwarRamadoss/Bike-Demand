@@ -223,17 +223,17 @@ with forecast_tab:
 
     rec_sentence = (
         f"Demand peaks at {top_peak['Hour']} (building from {earliest_peak}) and the day looks "
-        f"{busy_level.lower()} ({pct_text}, expected rentals {summary['predicted']:,} rentals). "
+        f"{busy_level.lower()} ({pct_text}, expected rentals: {summary['predicted']:,}). "
         f"Check station stock before moving bikes."
     )
 
-    # 2. "Tomorrow at a glance" card
+    # 2. Forecast summary card using selected date
     glance_html = f"""
     <div class="glance-panel">
       <div class="glance-header">
         <div>
-          <div class="stat-label">Tomorrow at a glance</div>
-          <div class="glance-date">{html.escape(title_day)}</div>
+          <div class="stat-label">Demand forecast summary</div>
+          <div class="glance-date">Forecast for {html.escape(title_day)}</div>
         </div>
         <div class="confidence-row">
           <span class="status-pill {cls_conf}">{icon_svg}<span>{html.escape(confidence)} confidence</span></span>
@@ -250,7 +250,7 @@ with forecast_tab:
         <div class="glance-stat-card">
           <div class="stat-label">Expected rentals (demand estimate)</div>
           <div class="stat-value-lg">{summary['predicted']:,} <span class="peak-unit">rentals</span></div>
-          <div class="stat-sub">{NOMINAL}% range: {band['low_total']:,} to {band['high_total']:,} rentals (width {band['width_total']:,} rentals)</div>
+          <div class="stat-sub">Daily {NOMINAL}% range: {band['low_total']:,} to {band['high_total']:,} rentals (from validation day-total errors)</div>
         </div>
       </div>
 
@@ -267,7 +267,7 @@ with forecast_tab:
 
     st.caption(
         f"Demand estimate only: the dataset contains hourly totals, not station stock. "
-        f"Weather input: {explanation['weather_summary']} (yesterday's last observation carried forward). "
+        f"Headline model uses calendar, holiday, and historical rental features only (no weather input). "
         f"Actual rentals are shown for retrospective comparison."
     )
 
@@ -399,6 +399,11 @@ with forecast_tab:
 
     # 5. "How good is this model"
     st.markdown('<h2 class="section-title">How good is this model</h2>', unsafe_allow_html=True)
+    below_note = (
+        f" Coverage is below the {NOMINAL}% target on this 28-day test period; treat the range as an approximate guide."
+        if cov_info["daily_coverage_pct"] < NOMINAL or cov_info["coverage_pct"] < NOMINAL
+        else ""
+    )
     quality_html = f"""
     <div class="quality-grid">
       <div class="quality-card">
@@ -412,9 +417,9 @@ with forecast_tab:
         <div class="stat-sub">Weights bigger misses more heavily</div>
       </div>
       <div class="quality-card">
-        <div class="stat-label">{NOMINAL}% prediction range reliability</div>
-        <div class="stat-value-md">{cov_info['coverage_pct']:.2f}% of hours inside</div>
-        <div class="stat-sub">{cov_info['covered_hours']} of {cov_info['evaluated_hours']} observed test hours</div>
+        <div class="stat-label">Daily {NOMINAL}% range reliability</div>
+        <div class="stat-value-md">{cov_info['daily_coverage_pct']:.2f}% of days inside</div>
+        <div class="stat-sub">{cov_info['covered_days']} of {cov_info['evaluated_days']} test days (hourly: {cov_info['coverage_pct']:.2f}%)</div>
       </div>
     </div>
     """
@@ -422,7 +427,9 @@ with forecast_tab:
     st.caption(
         f"Technical metrics over all {N_DAYS} test days ({N_HOURS} observed hours): "
         f"Test MAE = {metrics['MAE']:.2f} rentals per hour, Test RMSE = {metrics['RMSE']:.2f} rentals per hour, "
-        f"and {NOMINAL}% prediction range coverage = {cov_info['coverage_pct']:.2f}%."
+        f"daily {NOMINAL}% range coverage = {cov_info['daily_coverage_pct']:.2f}% ({cov_info['covered_days']}/{cov_info['evaluated_days']} days), "
+        f"hourly {NOMINAL}% range coverage = {cov_info['coverage_pct']:.2f}% ({cov_info['covered_hours']}/{cov_info['evaluated_hours']} hours)."
+        + below_note
     )
 
 
@@ -443,8 +450,9 @@ with comparison_tab:
         f"All {N_DAYS} test days, {N_HOURS} observed hours. Highlighted row is the selected model ({selected_name})."
     )
     comp_disp = comparison.copy()
-    for col in ["MAE", "RMSE", "MAE_improvement_pct", "Band_coverage_pct", "Avg_band_width"]:
-        comp_disp[col] = comp_disp[col].map(lambda v: f"{v:.2f}")
+    for col in ["MAE", "RMSE", "MAE_improvement_pct", "Band_coverage_pct", "Daily_band_coverage_pct", "Avg_band_width"]:
+        if col in comp_disp.columns:
+            comp_disp[col] = comp_disp[col].map(lambda v: f"{v:.2f}")
     for col in ["Training_sec", "Forecast_sec", "Total_sec"]:
         comp_disp[col] = comp_disp[col].map(lambda v: f"{v:.4f} s")
     st.markdown(render_html_table(comp_disp, highlight_col="Model", highlight_val=selected_name), unsafe_allow_html=True)
@@ -452,22 +460,23 @@ with comparison_tab:
     c1, c2, c3 = st.columns(3)
     c1.metric("Complete CPU evaluation time", f"{metadata['cpu_runtime']:.2f} seconds")
     c2.metric(f"{selected_name} MAE reduction vs baseline", f"{sel_row['MAE_improvement_pct']:.2f}%")
-    c3.metric(f"{selected_name} {NOMINAL}% range coverage", f"{sel_row['Band_coverage_pct']:.2f}%")
+    c3.metric(f"{selected_name} daily {NOMINAL}% coverage", f"{sel_row['Daily_band_coverage_pct']:.2f}%")
 
     st.markdown('<h3>Weather input versions, side by side</h3>', unsafe_allow_html=True)
     st.caption(
-        "Only Table A uses information available at forecast time. Table B is an offline experiment "
-        "and is never used for headline numbers."
+        "Only Table A uses information available at forecast time. Calendar and holidays only was chosen "
+        "as the headline strictly on validation data (MAE 45.53 vs 48.71 for previous-day weather persistence). "
+        "Previous-day weather helps Christmas Day (1,274 vs 1,443), but is worse overall. Table B is an offline experiment."
     )
 
     show_cols = [
         "Model", "Validation_MAE", "Validation_RMSE", "Test_MAE", "Test_RMSE",
-        "Band_coverage_pct", "Pred_24Dec", "Pred_25Dec",
+        "Band_coverage_pct", "Daily_band_coverage_pct", "Pred_24Dec", "Pred_25Dec",
     ]
     rename = {
         "Validation_MAE": "Val MAE (rentals/h)", "Validation_RMSE": "Val RMSE (rentals/h)",
         "Test_MAE": "Test MAE (rentals/h)", "Test_RMSE": "Test RMSE (rentals/h)",
-        "Band_coverage_pct": "Coverage (%)",
+        "Band_coverage_pct": "Hourly cov (%)", "Daily_band_coverage_pct": "Daily cov (%)",
         "Pred_24Dec": "24 Dec (rentals)", "Pred_25Dec": "25 Dec (rentals)",
     }
 

@@ -1,4 +1,5 @@
-Setting,Before,After,MAE before,MAE after
-Number of leaves,31,15,48.88489248401074,49.637699522606596
-Learning rate,0.05,0.10,48.88489248401074,50.66565952531322
-Historical lags,4 lags,2 lags,48.88489248401074,50.474662402797506
+Setting,Before,After,MAE before,MAE after,Note
+Number of leaves,31,15,45.61783572600098,46.574616618182354,Single change from Exp 1 (slightly worse alone)
+Learning rate,0.05,0.10,45.61783572600098,46.666391153431924,Single change from Exp 1
+Historical lags,4 lags,2 lags,45.61783572600098,45.53436621370625,Single change from Exp 1
+Selected combination (Exp 2),"31 leaves, lr 0.05, 4 lags","31 leaves, lr 0.05, 2 lags [24, 168]",45.61783572600098,45.53436621370625,Best validation MAE across all 8 combinations (Exp 2)

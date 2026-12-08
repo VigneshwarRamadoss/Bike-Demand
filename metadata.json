@@ -1,5 +1,5 @@
 {
-  "run_id": "2026-12-08T08:16:32Z",
+  "run_id": "2026-12-08T09:28:19Z",
   "selected_model": "LightGBM",
   "test_start": "2012-12-04",
   "test_end": "2012-12-31",
@@ -7,8 +7,8 @@
   "val_end": "2012-12-03",
   "forecast_days": 28,
   "evaluated_hours": 670,
-  "cpu_runtime": 3.404500399992685,
-  "pipeline_total_runtime_sec": 173.54,
+  "cpu_runtime": 4.458892599999672,
+  "pipeline_total_runtime_sec": 178.49,
   "software": {
     "python": "3.11.1",
     "pandas": "2.2.3",
@@ -22,16 +22,22 @@
     "holiday_sample_weight": 3.0,
     "holiday_week_sample_weight": 1.8,
     "pretest_holidays_evaluated": 13,
-    "pretest_holiday_before_mae": 61.49,
-    "pretest_holiday_after_mae": 56.54,
-    "pretest_holiday_before_mean_f_over_a": 1.17,
-    "pretest_holiday_after_mean_f_over_a": 0.88
+    "pretest_holiday_before_mae": 64.74,
+    "pretest_holiday_after_mae": 55.31,
+    "pretest_holiday_before_mean_f_over_a": 1.2,
+    "pretest_holiday_after_mean_f_over_a": 0.96
   },
   "headline_weather": {
-    "variant": "persistence",
-    "label": "Previous-day weather persistence (headline)",
+    "variant": "calendar_only",
+    "label": "Calendar and holidays only (headline)",
     "uses_only_forecast_time_information": true,
-    "description": "The previous day's last observed weather is carried forward as the weather input for the whole target day. No weather forecast and no target-day weather is used."
+    "description": "Calendar, holiday, and historical rental features only (no weather input). Selected strictly on pre-test validation data where it beat previous-day weather persistence."
+  },
+  "persistence_experiment": {
+    "variant": "persistence",
+    "label": "Previous-day weather persistence (forecast-time experiment)",
+    "uses_only_forecast_time_information": true,
+    "description": "Previous day's last observed weather carried forward. Helps Christmas Day slightly, but is worse overall on validation and held-out test."
   },
   "offline_experiment": {
     "variant": "simulated",
@@ -54,32 +60,50 @@
       "covered_hours": 578,
       "evaluated_hours": 670,
       "coverage_pct": 86.27,
-      "avg_hourly_width": 243.01
+      "avg_hourly_width": 243.01,
+      "covered_days": 23,
+      "evaluated_days": 28,
+      "daily_coverage_pct": 82.14,
+      "avg_daily_width": 4212.7,
+      "daily_q10_resid": -2201.6,
+      "daily_q90_resid": 1952.0
     },
     "LightGBM": {
-      "MAE": 45.7607,
-      "RMSE": 74.2575,
-      "covered_hours": 523,
+      "MAE": 41.5048,
+      "RMSE": 64.8404,
+      "covered_hours": 498,
       "evaluated_hours": 670,
-      "coverage_pct": 78.06,
-      "avg_hourly_width": 124.89
+      "coverage_pct": 74.33,
+      "avg_hourly_width": 117.03,
+      "covered_days": 20,
+      "evaluated_days": 28,
+      "daily_coverage_pct": 71.43,
+      "avg_daily_width": 2151.9,
+      "daily_q10_resid": -951.9,
+      "daily_q90_resid": 1145.0
     },
     "AutoReg": {
-      "MAE": 50.9529,
-      "RMSE": 83.6001,
-      "covered_hours": 545,
+      "MAE": 51.6149,
+      "RMSE": 84.5948,
+      "covered_hours": 538,
       "evaluated_hours": 670,
-      "coverage_pct": 81.34,
-      "avg_hourly_width": 171.96
+      "coverage_pct": 80.3,
+      "avg_hourly_width": 173.69,
+      "covered_days": 22,
+      "evaluated_days": 28,
+      "daily_coverage_pct": 78.57,
+      "avg_daily_width": 2567.8,
+      "daily_q10_resid": -1623.3,
+      "daily_q90_resid": 863.3
     }
   },
   "tuning": {
     "num_experiments": 8,
-    "best_experiment": 6,
-    "original_mae": 48.8849,
-    "tuned_mae": 48.7093,
-    "error_reduction_pct": 0.36,
-    "best_num_leaves": 15,
+    "best_experiment": 2,
+    "original_mae": 45.6178,
+    "tuned_mae": 45.5344,
+    "error_reduction_pct": 0.18,
+    "best_num_leaves": 31,
     "best_learning_rate": 0.05,
     "best_max_depth": 5,
     "best_lags": [
@@ -93,31 +117,49 @@
       0.1,
       0.9
     ],
-    "lightgbm_cqr_pad": 2.52,
+    "lightgbm_cqr_pad": 1.95,
     "coverage_by_model": {
       "Seasonal Naive": {
         "covered_hours": 578,
         "evaluated_hours": 670,
         "coverage_pct": 86.27,
-        "avg_hourly_width": 243.01
+        "avg_hourly_width": 243.01,
+        "covered_days": 23,
+        "evaluated_days": 28,
+        "daily_coverage_pct": 82.14,
+        "avg_daily_width": 4212.7,
+        "daily_q10_resid": -2201.6,
+        "daily_q90_resid": 1952.0
       },
       "LightGBM": {
-        "covered_hours": 523,
+        "covered_hours": 498,
         "evaluated_hours": 670,
-        "coverage_pct": 78.06,
-        "avg_hourly_width": 124.89
+        "coverage_pct": 74.33,
+        "avg_hourly_width": 117.03,
+        "covered_days": 20,
+        "evaluated_days": 28,
+        "daily_coverage_pct": 71.43,
+        "avg_daily_width": 2151.9,
+        "daily_q10_resid": -951.9,
+        "daily_q90_resid": 1145.0
       },
       "AutoReg": {
-        "covered_hours": 545,
+        "covered_hours": 538,
         "evaluated_hours": 670,
-        "coverage_pct": 81.34,
-        "avg_hourly_width": 171.96
+        "coverage_pct": 80.3,
+        "avg_hourly_width": 173.69,
+        "covered_days": 22,
+        "evaluated_days": 28,
+        "daily_coverage_pct": 78.57,
+        "avg_daily_width": 2567.8,
+        "daily_q10_resid": -1623.3,
+        "daily_q90_resid": 863.3
       }
     }
   },
   "counterfactual_summary": {
-    "total_checks": 38,
-    "supported_checks": 38,
+    "total_checks": 26,
+    "supported_checks": 26,
     "dates_tested": [
       "2012-12-04",
       "2012-12-09",
@@ -128,14 +170,14 @@
     ]
   },
   "artifacts": {
-    "forecasts.csv": "a7018e15393fe1d5641d0b7af1d8daff82492cd0fd885f2d0b0827ffab550cdc",
-    "model_comparison.csv": "dcfd3126b48631662635e98f349a0c345084abb4fe49e622a8a55a465f3f062f",
-    "validation_comparison.csv": "2a56ff04d73126d5568d643e6816d64d15ca69d2d151aaa0b46701a42f8d3648",
-    "tuning_results.csv": "b18fd0e791d9dbe306f36d1f486e8da25e9dfde3cd96ceced765fa3cd9ffaff3",
-    "tuning_summary.csv": "4c56770daf3eab7ef669588bd3eacaafae029a9bd05148997577dd45df126c60",
-    "counterfactual_validation.csv": "1cefc71996a0e77049fbf6b42f6c0eaba26f7907a27b8c66812eb960625d1595",
-    "explanations.json": "ce2f0e55f69d9a93d84e7bc80194a8d470558029726186a19506db43f6e60220",
-    "weather_variant_comparison.csv": "02235fa5e1005c63d8a64827c80d99dbc34fcffe729cbafc67e6ae8436bf2663",
-    "holiday_evaluation.csv": "849a20aacaca1d368c0ec1c7541da0c274c2858f40faa3ed3a0c05119c6fabd3"
+    "forecasts.csv": "0899079327f1d60ba759a5626a135f11fe821859c1251a788d8af417fab271ae",
+    "model_comparison.csv": "478c6cbbf3be03a756a1fc5ec43bf1002f8247d595e896758b87282fcc54a2f3",
+    "validation_comparison.csv": "26848957d5f6cbc91db6efcca54b1dfdac1da37a4a2023c5b6a9b623d1abae92",
+    "tuning_results.csv": "6ff47afc1258ea35a3199d387014ddb6a7791bc2ae58bd5e079607565d834cdc",
+    "tuning_summary.csv": "f9ceff2f698c07afd689aa5186739835a42b21cbf927febaf1596a3ec6b6ffa6",
+    "counterfactual_validation.csv": "50d2b4e590f8761ca979d7606c0b6aa7dd58011958165ebb7b0c9911933a4220",
+    "explanations.json": "14779caa51431985c95c542ad90a2465a6aaebd512f176dea04bf142e421ec12",
+    "weather_variant_comparison.csv": "f9e61c2353f467bddcb0032226b5eaf739af8fd41cf0c9c956753a45d5f17e6e",
+    "holiday_evaluation.csv": "08106b2490cdb89bb0a44d2cda23f625b855157ebb1ab2bb3f7e9dd37b9edf2b"
   }
 }

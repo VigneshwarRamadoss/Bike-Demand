@@ -130,7 +130,7 @@ button[role="tab"][aria-selected="true"] {
   outline-offset: 2px !important;
 }
 
-/* Tomorrow at a glance panel (outer 16px, padding 16px -> inner tiles 8px, or padding 8px -> inner 8px) */
+/* Forecast summary panel (outer 16px, padding 16px -> inner tiles 8px, or padding 8px -> inner 8px) */
 .glance-panel {
   background-color: var(--bg-card);
   border: 1px solid var(--bg-divider);
