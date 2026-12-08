@@ -4,3 +4,5 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+# Local copy of the UCI dataset (downloaded automatically on first run)
+data/

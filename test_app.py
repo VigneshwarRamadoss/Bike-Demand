@@ -1,0 +1,59 @@
+"""
+App smoke tests (Streamlit AppTest): the app must load and render without exceptions for a normal day,
+Christmas Day, all three models, and every tab.
+"""
+
+import datetime
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+APP_PATH = str(Path(__file__).resolve().parent / "app.py")
+MODELS = ["LightGBM", "Seasonal Naive", "AutoReg"]
+
+
+@pytest.fixture()
+def app():
+    at = AppTest.from_file(APP_PATH, default_timeout=60)
+    at.run()
+    assert not at.exception, f"App failed to load: {at.exception}"
+    return at
+
+
+def test_initial_load_and_tabs(app):
+    assert [t.label for t in app.tabs] == ["Demand planner", "Model comparison", "Explanation validation"]
+
+
+@pytest.mark.parametrize("day", [datetime.date(2012, 12, 4), datetime.date(2012, 12, 25)])
+@pytest.mark.parametrize("model", MODELS)
+def test_day_and_model_combinations(app, day, model):
+    app.date_input[0].set_value(day).run()
+    assert not app.exception, f"{day}: {app.exception}"
+    app.selectbox[0].select(model).run()
+    assert not app.exception, f"{day} / {model}: {app.exception}"
+
+
+def test_summary_banner_wording_on_christmas(app):
+    app.date_input[0].set_value(datetime.date(2012, 12, 25)).run()
+    banner_text = " ".join(m.value for m in list(app.warning) + list(app.info) + list(app.success))
+    assert "Tomorrow" in banner_text
+    assert "Confidence" in banner_text
+    assert "Peak hours" in banner_text
+    assert "Expected rentals (demand estimate)" in banner_text
+    lowered = banner_text.lower()
+    assert "bikes to prepare" not in lowered and "bikes to stock" not in lowered and "bikes to move" not in lowered
+
+
+def test_comparison_tab_labels_the_offline_experiment(app):
+    page = " ".join(
+        [m.value for m in list(app.markdown) + list(app.warning) + list(app.caption) + list(app.success)]
+    )
+    assert "Simulated weather forecast, offline experiment" in page
+    assert "Uses only information available at forecast time" in page
+
+
+def test_validation_tab_filter(app):
+    app.selectbox[1].select("2012-12-25").run()
+    assert not app.exception
+

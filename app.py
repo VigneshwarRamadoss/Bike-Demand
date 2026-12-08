@@ -25,6 +25,7 @@ def load_data():
     tuning_summary = pd.read_csv(ROOT / "tuning_summary.csv")
     validation = pd.read_csv(ROOT / "validation_comparison.csv")
     checks = pd.read_csv(ROOT / "counterfactual_validation.csv")
+    variants = pd.read_csv(ROOT / "weather_variant_comparison.csv")
 
     with open(ROOT / "explanations.json", encoding="utf-8") as f:
         explanations = json.load(f)
@@ -39,6 +40,7 @@ def load_data():
         tuning_summary,
         validation,
         checks,
+        variants,
         explanations,
         metadata,
     )
@@ -51,14 +53,21 @@ def load_data():
     tuning_summary,
     validation,
     checks,
+    variants,
     explanations,
     metadata,
 ) = load_data()
 
+NOMINAL = int(metadata["prediction_bands"]["nominal_coverage_pct"])
+HEADLINE = metadata["headline_weather"]
+OFFLINE = metadata["offline_experiment"]
+N_HOURS = metadata["evaluated_hours"]
+N_DAYS = metadata["forecast_days"]
+
 st.title("Bike-Share Demand Planner")
 st.caption(
-    "Hourly demand forecasts with holiday and weather-aware predictions, "
-    "uncertainty ranges, and plain-language explanations."
+    "Hourly rental demand estimates with holiday-aware predictions, uncertainty ranges, "
+    "and plain-language explanations."
 )
 
 # Date and model selection
@@ -125,13 +134,14 @@ with forecast_tab:
     confidence = explanation["confidence"]
     busy_level = explanation["busy_level"]
     pct_vs_typical = explanation["pct_vs_typical"]
+    cov_info = metadata["prediction_bands"]["coverage_by_model"][model]
 
     peak_hours_list = [p["Hour"] for p in explanation["compact_peaks"]]
     peak_hours_str = ", ".join(peak_hours_list)
     earliest_peak = min(peak_hours_list)
     prep_time = pd.Timestamp(f"{day} {earliest_peak}") - pd.Timedelta(hours=1)
 
-    # 1. Clear top-of-app operator summary
+    # 1. One clear summary at the top
     title_day = (
         f"{selected_day:%a %d %b %Y} ({day_label})"
         if day_label != weekday_name
@@ -143,15 +153,17 @@ with forecast_tab:
     headline = (
         f"**Tomorrow ({title_day}):** **{busy_level}** ({pct_text}) · "
         f"**Peak hours:** {peak_hours_str} · "
-        f"**Prepare for:** ~{summary['predicted']:,} rentals "
-        f"(80% range: {band['low_total']:,}–{band['high_total']:,}) · "
+        f"**Expected rentals (demand estimate):** about {summary['predicted']:,} "
+        f"({NOMINAL}% range: {band['low_total']:,}–{band['high_total']:,}) · "
         f"**Confidence:** {confidence}"
     )
     action_line = (
-        f"Review station inventories by **{prep_time:%d %b, %H:%M}** (1 hour before the first peak at {earliest_peak}). "
-        f"Simulated forecast weather: {explanation['weather_summary']}. "
-        f"Uncertainty span on this day is **±{band['width_total'] // 2:,} rentals/day** "
-        f"(average hourly range width: **{band['avg_hourly_width']:.0f} rentals/hour**)."
+        f"Demand is expected to start building at **{earliest_peak}**; "
+        f"a good time to review the situation is around **{prep_time:%d %b, %H:%M}**. "
+        f"Weather input used: {explanation['weather_summary']} "
+        f"(yesterday's last observation carried forward, not a forecast). "
+        f"The {NOMINAL}% range is **{band['width_total']:,} rentals wide** over the day "
+        f"(on average **{band['avg_hourly_width']:.0f} rentals per hour**)."
     )
 
     if confidence == "Low":
@@ -162,22 +174,25 @@ with forecast_tab:
         st.success(headline + "\n\n" + action_line)
 
     st.caption(
-        "Historical evaluation (4–31 Dec 2012). Forecasts use only information available before midnight "
-        "of the selected day. Weather inputs use a simulated 24-hour forecast (true weather plus seeded "
-        "forecast error noise) because the dataset has no archived historical forecasts. Actual rentals "
-        "are shown only for retrospective comparison."
+        "This is a demand estimate: the dataset has hourly rental totals only, not station inventory, "
+        "so it does not say how many bikes to stock or move."
+    )
+    st.caption(
+        f"Historical evaluation ({metadata['test_start']} to {metadata['test_end']}). Forecasts use only "
+        "information available before midnight of the selected day: calendar and holiday flags, rentals "
+        f"at least 24 hours old, and **{HEADLINE['label'].replace(' (headline)', '').lower()}**. "
+        "Actual rentals are shown only for retrospective comparison."
     )
 
-    # 2. Key metrics row
-    cov_info = metadata["prediction_bands"]["coverage_by_model"][model]
-    a, b, c, d = st.columns(4)
+    # 2. Key numbers
+    a, b, c = st.columns(3)
     a.metric(
-        "Expected daily rentals",
+        "Expected rentals (demand estimate)",
         f"{summary['predicted']:,}",
         delta=f"{summary['difference']:+,} vs typical {weekday_name}",
     )
     b.metric(
-        "80% daily range (10th–90th)",
+        f"{NOMINAL}% daily range (10th–90th percentile)",
         f"{band['low_total']:,}–{band['high_total']:,}",
         delta=f"Width: {band['width_total']:,}",
         delta_color="off",
@@ -188,21 +203,27 @@ with forecast_tab:
         delta=f"Peak at {peaks.iloc[0]['Hour']}",
         delta_color="off",
     )
-    d.metric(
-        f"Test MAE ({model})",
-        f"{metrics['MAE']:.2f}",
-        delta=f"80% band coverage: {cov_info['coverage_pct']:.1f}%",
+
+    d, e, f_ = st.columns(3)
+    d.metric(f"MAE, all {N_DAYS} test days ({model})", f"{metrics['MAE']:.2f}")
+    e.metric(f"RMSE, all {N_DAYS} test days ({model})", f"{metrics['RMSE']:.2f}")
+    f_.metric(
+        f"Range coverage, all {N_DAYS} test days",
+        f"{cov_info['coverage_pct']:.1f}%",
+        delta=f"{cov_info['covered_hours']}/{cov_info['evaluated_hours']} hours inside",
         delta_color="off",
     )
 
-    # Warnings (if any)
     if explanation["warnings"]:
-        with st.expander(f"Caution details ({len(explanation['warnings'])} notices)", expanded=(confidence == "Low")):
+        with st.expander(
+            f"Caution details ({len(explanation['warnings'])} notices)",
+            expanded=(confidence == "Low"),
+        ):
             for warning in explanation["warnings"]:
                 st.write("• " + warning)
 
-    # 3. Hourly demand chart with shaded 10th-90th percentile prediction band
-    st.subheader("Hourly demand forecast & 80% prediction range")
+    # 3. Hourly chart with shaded prediction range
+    st.subheader(f"Hourly demand forecast and {NOMINAL}% prediction range")
 
     chart_df = pd.DataFrame({
         "Hour": daily.index.strftime("%H:%M"),
@@ -221,9 +242,9 @@ with forecast_tab:
             y2="High:Q",
             tooltip=[
                 alt.Tooltip("Hour:O", title="Hour"),
-                alt.Tooltip("Low:Q", title="10th pct (Low)", format=",.0f"),
+                alt.Tooltip("Low:Q", title="10th percentile", format=",.0f"),
                 alt.Tooltip("Predicted:Q", title="Predicted", format=",.0f"),
-                alt.Tooltip("High:Q", title="90th pct (High)", format=",.0f"),
+                alt.Tooltip("High:Q", title="90th percentile", format=",.0f"),
                 alt.Tooltip("Actual:Q", title="Actual", format=",.0f"),
             ],
         )
@@ -243,18 +264,12 @@ with forecast_tab:
             y=alt.Y("Rentals:Q"),
             color=alt.Color(
                 "Series:N",
-                scale=alt.Scale(
-                    domain=["Predicted", "Actual"],
-                    range=["#1f77b4", "#e45756"],
-                ),
+                scale=alt.Scale(domain=["Predicted", "Actual"], range=["#1f77b4", "#e45756"]),
                 legend=alt.Legend(title="Series", orient="top"),
             ),
             strokeDash=alt.StrokeDash(
                 "Series:N",
-                scale=alt.Scale(
-                    domain=["Predicted", "Actual"],
-                    range=[[1, 0], [5, 4]],
-                ),
+                scale=alt.Scale(domain=["Predicted", "Actual"], range=[[1, 0], [5, 4]]),
                 legend=None,
             ),
             tooltip=[
@@ -268,33 +283,34 @@ with forecast_tab:
     st.altair_chart((band_layer + line_layer).properties(height=360), width="stretch")
 
     st.caption(
-        f"Shaded band shows the 10th–90th percentile prediction range (target 80% coverage). "
-        f"Across the {cov_info['evaluated_hours']} observed test hours, actual rentals fell inside the "
-        f"{model} band **{cov_info['coverage_pct']:.1f}%** of the time "
+        f"The shaded band is the 10th–90th percentile range (target {NOMINAL}% coverage). Across the "
+        f"{cov_info['evaluated_hours']} observed hours of the full {N_DAYS}-day test period, actual rentals "
+        f"fell inside the {model} band **{cov_info['coverage_pct']:.1f}%** of the time "
         f"({cov_info['covered_hours']}/{cov_info['evaluated_hours']} hours)."
     )
     if daily["Actual"].isna().any():
-        st.caption("Note: One or more actual hourly observations are missing in the UCI dataset on this date.")
+        st.caption("Note: one or more actual hourly observations are missing in the dataset on this date.")
 
-    # 4. Top three peak hours
+    # 4. Peak hours
     st.subheader("Top three peak hours")
     peaks_display = peaks.copy()
-    peaks_display["80% Range"] = peaks_display.apply(
+    peaks_display[f"{NOMINAL}% Range"] = peaks_display.apply(
         lambda r: f"{r['Low']:,}–{r['High']:,}", axis=1
     )
     st.dataframe(
-        peaks_display[["Hour", "Predicted", "80% Range", "Typical"]],
+        peaks_display[["Hour", "Predicted", f"{NOMINAL}% Range", "Typical"]],
         hide_index=True,
         width="stretch",
     )
 
-    # 5. Day-level explanation
+    # 5. Why this day
     st.subheader("Why this day's demand?")
     st.markdown(
         f"**This day's forecast is {format_difference(summary['difference'], weekday_name)}.**"
     )
     st.write(
-        f"Expected: **{summary['predicted']:,}** rentals (80% range: {band['low_total']:,}–{band['high_total']:,}). "
+        f"Expected: **{summary['predicted']:,}** rentals ({NOMINAL}% range: "
+        f"{band['low_total']:,}–{band['high_total']:,}). "
         f"Typical {weekday_name}: **{summary['typical']:,}** rentals."
     )
     st.caption("Main model-driven contributions compared with four comparable regular days:")
@@ -302,14 +318,12 @@ with forecast_tab:
     st.caption(explanation["limitation"])
 
     if model == "Seasonal Naive" and explanation.get("fallback_hours", 0):
-        st.caption(
-            f"{explanation['fallback_hours']} hours used older matching historical observations."
-        )
+        st.caption(f"{explanation['fallback_hours']} hours used older matching historical observations.")
 
     with st.expander("Comparable reference days"):
         st.write(", ".join(explanation["reference_days"]))
         st.caption(
-            "Reference is the average forecast across four earlier non-holiday, non-holiday-week days "
+            "The reference is the average forecast across four earlier non-holiday, non-holiday-week days "
             "with the same weekday."
         )
 
@@ -317,7 +331,8 @@ with forecast_tab:
     st.subheader("Why these peak hours?")
     for peak in explanation["compact_peaks"]:
         with st.expander(
-            f"{peak['Hour']} — {peak['Predicted']:,} rentals (80% range: {peak['Low']:,}–{peak['High']:,})"
+            f"{peak['Hour']} — {peak['Predicted']:,} rentals "
+            f"({NOMINAL}% range: {peak['Low']:,}–{peak['High']:,})"
         ):
             st.write(f"Typical {weekday_name} at {peak['Hour']}: **{peak['Typical']:,}** rentals.")
             st.markdown(f"**{format_difference(peak['Difference'], weekday_name)}**")
@@ -331,62 +346,105 @@ with comparison_tab:
 
     selected_name = metadata["selected_model"]
     sel_row = comparison[comparison["Model"] == selected_name].iloc[0]
-    ar_row = comparison[comparison["Model"] == "AutoReg"].iloc[0]
 
-    st.success(f"Selected model: {selected_name} (selected strictly on pre-test validation data)")
+    st.success(
+        f"Selected model: {selected_name} (chosen on pre-test validation data only). "
+        f"Headline weather input: {HEADLINE['label'].replace(' (headline)', '')} "
+        "— uses only information available at forecast time."
+    )
 
-    st.subheader("Held-out test results (4–31 Dec 2012)")
+    st.subheader(f"Headline results — held-out test, {metadata['test_start']} to {metadata['test_end']}")
+    st.caption(
+        f"All {N_DAYS} test days, {N_HOURS} observed hours. These numbers use only information available "
+        "at forecast time (calendar and holiday flags, rentals at least 24 hours old, and yesterday's "
+        "last observed weather carried forward)."
+    )
     st.dataframe(comparison.round(4), hide_index=True, width="stretch")
 
     c1, c2, c3 = st.columns(3)
-    c1.metric("Complete CPU evaluation time", f"{metadata['cpu_runtime']:.4f} s")
+    c1.metric("Complete CPU evaluation time (all 3 models)", f"{metadata['cpu_runtime']:.2f} s")
     c2.metric(
         f"{selected_name} MAE reduction vs baseline",
         f"{sel_row['MAE_improvement_pct']:.2f}%",
     )
     c3.metric(
-        f"{selected_name} 80% band coverage",
-        f"{sel_row['Band_coverage_pct']:.1f}%",
+        f"{selected_name} {NOMINAL}% range coverage",
+        f"{sel_row['Band_coverage_pct']:.2f}%",
     )
 
     st.write(
-        f"{selected_name} achieved the lowest validation and held-out test errors "
-        f"(test MAE {sel_row['MAE']:.2f}, RMSE {sel_row['RMSE']:.2f}), reducing test MAE by "
-        f"{sel_row['MAE_improvement_pct']:.2f}% compared with Seasonal Naive across "
-        f"{metadata['evaluated_hours']} observed test hours. "
-        f"AutoReg with holiday and simulated weather inputs also improved substantially "
-        f"(test MAE {ar_row['MAE']:.2f}, RMSE {ar_row['RMSE']:.2f}, "
-        f"{ar_row['MAE_improvement_pct']:.2f}% MAE reduction vs baseline)."
+        f"{selected_name} had the lowest validation error and is the selected model "
+        f"(test MAE {sel_row['MAE']:.2f}, RMSE {sel_row['RMSE']:.2f}, "
+        f"{sel_row['MAE_improvement_pct']:.2f}% below Seasonal Naive across {N_HOURS} observed test hours)."
     )
 
-    st.subheader("Weather option comparison (validation period only)")
+    # ---- Weather versions side by side (offline experiment kept separate) ----
+    st.subheader("Weather input versions, side by side")
+    st.caption(
+        "Only the first table uses information that is available at forecast time. The second table is an "
+        "offline experiment and is never used for headline results."
+    )
+
+    show_cols = [
+        "Model", "Validation_MAE", "Validation_RMSE", "Test_MAE", "Test_RMSE",
+        "Band_coverage_pct", "Pred_24Dec", "Pred_25Dec",
+    ]
+    rename = {
+        "Validation_MAE": "Validation MAE", "Validation_RMSE": "Validation RMSE",
+        "Test_MAE": "Test MAE", "Test_RMSE": "Test RMSE",
+        "Band_coverage_pct": "Range coverage %",
+        "Pred_24Dec": "Forecast 24 Dec", "Pred_25Dec": "Forecast 25 Dec",
+    }
+
+    st.markdown("**A. Uses only information available at forecast time**")
+    fc_only = variants[variants["Uses_only_forecast_time_information"] == "Yes"]
+    for label in fc_only["Variant"].unique():
+        st.markdown(f"*{label}*")
+        st.dataframe(
+            fc_only[fc_only["Variant"] == label][show_cols].rename(columns=rename).round(2),
+            hide_index=True,
+            width="stretch",
+        )
+
+    st.markdown("**B. Simulated weather forecast, offline experiment (NOT available at forecast time)**")
+    offline_rows = variants[variants["Uses_only_forecast_time_information"] == "No"]
     st.dataframe(
-        pd.DataFrame(metadata["weather_ab_validation"]),
+        offline_rows[show_cols].rename(columns=rename).round(2),
         hide_index=True,
         width="stretch",
     )
-    noise = metadata["weather_noise_spec"]
+    noise = OFFLINE["noise_spec"]
+    st.warning(
+        "**Simulated weather forecast, offline experiment.** It starts from the TRUE weather of the "
+        f"forecast day and adds seeded random noise (seed {noise['seed']}; temperature SD {noise['temp_sd_norm']}, "
+        f"humidity SD {noise['hum_sd_norm']}, wind speed SD {noise['windspeed_sd_norm']}, sky category "
+        f"correct {int(noise['weathersit_exact_prob'] * 100)}% of the time, on the dataset's 0–1 scales). "
+        "A real operator would not have the true weather in advance, so these results show what a good "
+        "weather forecast could add, not what this system achieves today."
+    )
     st.caption(
-        f"Option (b) simulated day-ahead weather adds seeded (seed={noise['seed']}) 24-hour forecast error "
-        f"noise (temp SD={noise['temp_sd_norm']}, humidity SD={noise['hum_sd_norm']}, "
-        f"windspeed SD={noise['windspeed_sd_norm']}, sky category exact={int(noise['weathersit_exact_prob']*100)}%) "
-        f"identically in training and forecasting. Exact true target-day weather is never fed to any model."
+        "Forecast 24 Dec / 25 Dec columns are the 24-hour predicted totals; actual rentals were "
+        "920 and 1,013 (23 of 24 hours observed on each day)."
     )
 
-    st.subheader(
-        f"Validation results ({metadata['val_start']} to {metadata['val_end']})"
-    )
+    st.subheader(f"Validation results ({metadata['val_start']} to {metadata['val_end']})")
     st.dataframe(validation.round(4), hide_index=True, width="stretch")
 
     st.subheader("What tuning changed (validation period only)")
     st.dataframe(tuning_summary.round(2), hide_index=True, width="stretch")
-    st.caption("Each row changes one setting relative to the baseline configuration (Experiment 1).")
+    st.caption("Each row changes one setting relative to the original configuration (experiment 1).")
 
     t_meta = metadata["tuning"]
     x, y, z = st.columns(3)
     x.metric("Original validation MAE", f"{t_meta['original_mae']:.2f}")
     y.metric("Tuned validation MAE", f"{t_meta['tuned_mae']:.2f}")
-    z.metric("Validation error reduction", f"{t_meta['error_reduction_pct']:.2f}%")
+    reduction = t_meta["error_reduction_pct"]
+    z.metric(
+        "Validation error reduction",
+        f"{reduction:.2f}%",
+        delta="No setting beat the original" if reduction <= 0 else None,
+        delta_color="off",
+    )
 
     lags_str = ", ".join(str(lg) for lg in t_meta["best_lags"])
     st.write(
@@ -394,6 +452,11 @@ with comparison_tab:
         f"{t_meta['best_learning_rate']:.2f} learning rate, "
         f"max depth {t_meta['best_max_depth']}, and lags [{lags_str}] hours."
     )
+    if reduction <= 0:
+        st.caption(
+            "With forecast-time-only inputs, validation tuning found no setting better than the original one, "
+            "so the original settings were kept (tuning did not help)."
+        )
 
     with st.expander(f"View all {t_meta['num_experiments']} tuning experiments"):
         st.dataframe(tuning.round(4), hide_index=True, width="stretch")
@@ -405,13 +468,13 @@ with validation_tab:
     cf_meta = metadata["counterfactual_summary"]
     dates_str = ", ".join(cf_meta["dates_tested"])
     st.write(
-        "Model inputs (holiday flags, simulated forecast weather, or historical demand lags) "
-        "were replaced with comparable regular-day values and the trained models were evaluated again "
-        "to verify that forecasts move in the direction claimed by the explanation."
+        "Model inputs (holiday flags, previous-day weather, or historical demand lags) were replaced with "
+        "comparable regular-day values and the trained models were run again, to check that the forecast "
+        "moves in the direction the explanation claims."
     )
     st.caption(
-        f"Tested across {len(cf_meta['dates_tested'])} dates ({dates_str}), including "
-        "regular weekdays, weekends, Christmas Eve, Christmas Day, and a rain/snow post-holiday day."
+        f"Tested on {len(cf_meta['dates_tested'])} dates ({dates_str}), including regular weekdays, "
+        "weekends, Christmas Eve, Christmas Day and the day after Christmas."
     )
 
     date_filter = st.selectbox(
@@ -428,7 +491,7 @@ with validation_tab:
     st.metric("Supported directions", f"{supported} / {len(display_checks)}")
 
     st.caption(
-        f"Across all {cf_meta['total_checks']} checks ({cf_meta['supported_checks']} supported), "
-        "these tests confirm directional faithfulness of SHAP and linear coefficient attributions. "
-        "Attribution magnitudes and counterfactual shifts can differ, and neither proves real-world causation."
+        f"Across all {cf_meta['total_checks']} checks, {cf_meta['supported_checks']} supported the stated "
+        "direction. These tests show the explanations match what the model does; attribution sizes and "
+        "counterfactual shifts can differ, and neither proves real-world causation."
     )

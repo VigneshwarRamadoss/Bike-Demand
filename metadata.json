@@ -1,51 +1,76 @@
 {
+  "run_id": "2026-12-08T07:38:56Z",
   "selected_model": "LightGBM",
   "test_start": "2012-12-04",
   "test_end": "2012-12-31",
   "val_start": "2012-11-06",
   "val_end": "2012-12-03",
+  "forecast_days": 28,
   "evaluated_hours": 670,
-  "cpu_runtime": 1.1567180999991251,
-  "weather_mode": "simulated_day_ahead",
-  "weather_noise_spec": {
-    "temp_sd_norm": 0.05,
-    "hum_sd_norm": 0.1,
-    "windspeed_sd_norm": 0.09,
-    "weathersit_exact_prob": 0.82,
-    "weathersit_shift_prob": 0.09,
-    "seed": 42
+  "cpu_runtime": 1.2608984999969834,
+  "pipeline_total_runtime_sec": 36.63,
+  "software": {
+    "python": "3.11.1",
+    "pandas": "2.2.3",
+    "numpy": "2.4.6",
+    "lightgbm": "4.6.0",
+    "statsmodels": "0.15.0",
+    "shap": "0.51.0"
   },
-  "weather_ab_validation": [
-    {
-      "option": "No weather (calendar + lags only)",
-      "lgb_val_mae": 52.7383,
-      "lgb_val_rmse": 84.9057,
-      "ar_val_mae": 57.8701,
-      "ar_val_rmse": 90.7454
-    },
-    {
-      "option": "Option (a): Weather persistence (prev day last obs)",
-      "lgb_val_mae": 54.9731,
-      "lgb_val_rmse": 87.7798,
-      "ar_val_mae": 57.58,
-      "ar_val_rmse": 90.323
-    },
-    {
-      "option": "Option (b): Simulated day-ahead forecast (seeded noise)",
-      "lgb_val_mae": 44.6062,
-      "lgb_val_rmse": 71.1075,
-      "ar_val_mae": 58.2029,
-      "ar_val_rmse": 88.9582
+  "headline_weather": {
+    "variant": "persistence",
+    "label": "Previous-day weather persistence (headline)",
+    "uses_only_forecast_time_information": true,
+    "description": "The previous day's last observed weather is carried forward as the weather input for the whole target day. No weather forecast and no target-day weather is used."
+  },
+  "offline_experiment": {
+    "variant": "simulated",
+    "label": "Simulated weather forecast, offline experiment",
+    "uses_only_forecast_time_information": false,
+    "description": "True weather of the target day plus seeded random noise. This is not available at forecast time, so it is shown in a separate table and never used for headline results.",
+    "noise_spec": {
+      "temp_sd_norm": 0.05,
+      "hum_sd_norm": 0.1,
+      "windspeed_sd_norm": 0.09,
+      "weathersit_exact_prob": 0.82,
+      "weathersit_shift_prob": 0.09,
+      "seed": 42
     }
-  ],
+  },
+  "test_metrics": {
+    "Seasonal Naive": {
+      "MAE": 62.8776,
+      "RMSE": 110.1835,
+      "covered_hours": 569,
+      "evaluated_hours": 670,
+      "coverage_pct": 84.93,
+      "avg_hourly_width": 236.1
+    },
+    "LightGBM": {
+      "MAE": 46.2,
+      "RMSE": 72.4835,
+      "covered_hours": 524,
+      "evaluated_hours": 670,
+      "coverage_pct": 78.21,
+      "avg_hourly_width": 144.63
+    },
+    "AutoReg": {
+      "MAE": 50.9529,
+      "RMSE": 83.6001,
+      "covered_hours": 539,
+      "evaluated_hours": 670,
+      "coverage_pct": 80.45,
+      "avg_hourly_width": 167.7
+    }
+  },
   "tuning": {
     "num_experiments": 8,
-    "best_experiment": 3,
-    "original_mae": 46.3557,
-    "tuned_mae": 44.6062,
-    "error_reduction_pct": 3.77,
+    "best_experiment": 1,
+    "original_mae": 52.5371,
+    "tuned_mae": 52.5371,
+    "error_reduction_pct": 0.0,
     "best_num_leaves": 31,
-    "best_learning_rate": 0.1,
+    "best_learning_rate": 0.05,
     "best_max_depth": 5,
     "best_lags": [
       24,
@@ -60,7 +85,7 @@
       0.1,
       0.9
     ],
-    "lightgbm_cqr_pad": 11.29,
+    "lightgbm_cqr_pad": 5.53,
     "coverage_by_model": {
       "Seasonal Naive": {
         "covered_hours": 569,
@@ -69,16 +94,16 @@
         "avg_hourly_width": 236.1
       },
       "LightGBM": {
-        "covered_hours": 558,
+        "covered_hours": 524,
         "evaluated_hours": 670,
-        "coverage_pct": 83.28,
-        "avg_hourly_width": 135.58
+        "coverage_pct": 78.21,
+        "avg_hourly_width": 144.63
       },
       "AutoReg": {
-        "covered_hours": 528,
+        "covered_hours": 539,
         "evaluated_hours": 670,
-        "coverage_pct": 78.81,
-        "avg_hourly_width": 168.76
+        "coverage_pct": 80.45,
+        "avg_hourly_width": 167.7
       }
     }
   },
@@ -93,5 +118,15 @@
       "2012-12-25",
       "2012-12-26"
     ]
+  },
+  "artifacts": {
+    "forecasts.csv": "f6f19d5df8b10da0d314425f0c40ce38051e8bdffb73699b028201ddf621aa43",
+    "model_comparison.csv": "addde904ac5ab45cfa25c476da56c40c8cae6a6272e251966fc749bc0ab0e7b6",
+    "validation_comparison.csv": "63bf49974ac5b951591df49f2c459696daab9e945f986c732fcd7aff8a232acb",
+    "tuning_results.csv": "e6252bbac906c03a4ba28595faacd2cad296ff71380465b61b706e2f71d9a654",
+    "tuning_summary.csv": "15b8fb53988bd4493c050f362482b3d8a90c699a63678ae6eee67b4a7fa0993b",
+    "counterfactual_validation.csv": "47a3746533c2ac8c96bba9499716b4f6e0983ddc07163872a24e11a41139ac71",
+    "explanations.json": "2c5d6404ad3cd8c965b2f65af99407d6a5a903bf58f467e4a3df72f5bff023ae",
+    "weather_variant_comparison.csv": "54ee72c05ab667afedc9da2e39516a7147632ee7b02892d10064d4b72b5f0d2c"
   }
 }

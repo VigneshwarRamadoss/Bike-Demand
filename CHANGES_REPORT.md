@@ -1,138 +1,131 @@
-# Changes Report — Holiday, Weather, Uncertainty & App Fixes
+# Changes Report — Holiday and Weather Inputs, Prediction Ranges, Honest Labelling
 
-## 1. What Was Wrong and How It Was Confirmed
+Every number in this report comes from one run of `forecast_pipeline.py` (run id in `metadata.json`) and is checked against the output files by `test_consistency.py`.
 
-Inspecting `Bike_Demand_Forecasting.ipynb`, `forecasts.csv`, `explanations.json`, `app.py`, and the raw UCI Bike Sharing dataset (`hour.csv` and `day.csv`) confirmed four root problems:
+## 0. Latest update: setup fixes and honest weather labelling
 
-1. **Missing holiday context and an unlabeled 2011 Christmas in UCI:**
-   - The original LightGBM model only used basic calendar columns (`season`, `yr`, `mnth`, `hr`, `holiday`, `weekday`, `workingday`) and four rental lags (`24, 48, 168, 336`). It had no holiday-eve, day-after-holiday, or holiday-week flags.
-   - AutoReg used only the four rental lags with no holiday, calendar, or weather inputs at all.
-   - Checking `day.csv` revealed that UCI's `holiday` flag only marks *weekday-observed* Washington, D.C. federal holidays. Because 25 Dec 2011 fell on a Sunday (observed Monday 26 Dec), **25 Dec 2011 had `holiday = 0`** even though actual rentals collapsed to 754. Similarly, **24 Dec 2012 (Christmas Eve)** was marked as a normal Monday working day (`holiday = 0, workingday = 1`), yet actual rentals collapsed to 920 while LightGBM predicted **4,582** (nearly 5x too high).
-2. **Complete blindness to weather:**
-   - All weather columns were excluded from the models. On cold or rainy/snowy days (such as 26 Dec 2012, `weathersit = 3`, actual 441 rentals), the models only reacted a day *after* the fact via `lag_24`.
-3. **No quantified uncertainty range:**
-   - The app only showed a single point forecast and a qualitative warning banner. On 25 Dec 2012, LightGBM predicted 2,636 vs 1,013 actual (23 observed hours) with no prediction band to show how wide the uncertainty was.
-4. **Hardcoded UI numbers and narrow validation:**
-   - `app.py` hardcoded `55.16`, `53.38`, `3.22%`, and `9.18%` instead of reading them from CSV/JSON files.
-   - `counterfactual_validation.csv` only tested 4 Dec 2012 (one normal day) and never tested holiday or weather counterfactuals.
+**A correction to the previous version of this report.** The previous version used a "simulated weather forecast" (true weather of the forecast day plus random noise) for the headline MAE and RMSE. A real operator would not have that information in advance, so it was not a fair headline. The headline now uses **only information available at forecast time**, and the simulated version is shown as **"simulated weather forecast, offline experiment"** in a separate table. As a result the headline LightGBM numbers changed slightly (MAE 46.92 → 46.20, RMSE 71.78 → 72.48, range coverage 83.28% → 78.21%). The LightGBM forecast for 25 Dec moved from 2,567 to 2,009 (actual 1,013) and for 24 Dec from 3,084 to 3,071 (actual 920); see section 6. In this run the simulated version did not beat the forecast-time version on the test period.
 
----
+What was fixed in this update:
 
-## 2. Files Changed or Added
-
-| File | Why it was changed / added |
+| Item | Result |
 |---|---|
-| `forecast_pipeline.py` *(new)* | Clean, reproducible end-to-end Python pipeline implementing corrected holiday/calendar features, both weather options (a & b), validation-only tuning, quantile/residual prediction bands, SHAP & coefficient explanations, and 6-day counterfactual checks. |
-| `test_leakage.py` *(new)* | Automated `pytest` suite verifying zero future rental leakage and zero future weather leakage across all models and multiple test dates. |
-| `app.py` | Added top-of-app plain-English operator summary banner, shaded 10th–90th percentile Altair chart, daily uncertainty width and test-period coverage display, quantified holiday & weather explanations, weather option comparison table, date-filtered counterfactual tab, and removed all hardcoded metrics. |
-| `requirements.txt` | Added `altair` alongside `streamlit` and `pandas` for the shaded prediction-range chart. |
-| `forecasts.csv` | Regenerated 672 test-hour predictions for all 3 models plus `<Model>_low` and `<Model>_high` (10th–90th percentile bounds). |
-| `model_comparison.csv` | Regenerated held-out test MAE, RMSE, CPU runtimes, MAE improvement vs baseline, and 80% band coverage. |
-| `validation_comparison.csv` | Regenerated validation-period (6 Nov – 3 Dec 2012) model comparison. |
-| `tuning_results.csv` & `tuning_summary.csv` | Regenerated validation-only LightGBM tuning results and single-setting comparison table. |
-| `counterfactual_validation.csv` | Expanded from 12 checks on 1 day (4 Dec) to **38 checks across 6 days** including 24 Dec, 25 Dec, and 26 Dec, with explicit holiday and weather counterfactuals. |
-| `explanations.json` | Regenerated 84 day-model and 252 peak-hour explanations with quantified holiday & simulated weather contributions, busy level, confidence rating, and prediction band summaries. |
-| `metadata.json` | Expanded to store dynamic tuning metrics, weather comparison results, noise specification, band coverage statistics, and counterfactual summary counts for `app.py`. |
-| `EXPLAINABILITY.md` | Updated to document holiday/weather explanations, conformalized 10th–90th bands, and 6-day counterfactual validation. |
-| `CHANGES_REPORT.md` *(new)* | This report. |
+| Editor errors "Cannot find module lightgbm, shap, statsmodels" | Cause: no project environment. Created `.venv` in the project folder, installed `requirements-training.txt` and `requirements.txt`, and set `.vscode/settings.json` → `python.defaultInterpreterPath`. All imports resolve in that interpreter. |
+| `shap==0.54.1` would not install | It needs Python 3.12 or newer; this machine has 3.11. Changed to `shap==0.51.0` (newest that installs on 3.11). Other pins unchanged. Added `pytest==9.2.0`. |
+| Download URL bug in my pipeline | The UCI link had a typo; fixed. The dataset is cached in `data/` (not committed). |
+| Tests pointed at a file in my scratch folder | Removed; tests now use `data/` (auto-download). |
+| Headline weather | Now previous-day persistence (forecast-time information only). Simulated version moved to a separate table. |
+| "How many bikes" wording | Replaced everywhere with "expected rentals (demand estimate)". |
+| MAE, RMSE and range coverage | Reported over the full 28 days (section 5). |
+| Stale files | All outputs regenerated in one run and fingerprinted in `metadata.json`; `test_consistency.py` fails if any file is stale. README was stale (still showed the original numbers) and is now updated. |
 
-*(Untouched as requested: `README.md` video placeholder, `DEMO_SCRIPT.md`, and the 4–31 Dec 2012 test period.)*
+## 1. What was wrong originally and how it was confirmed
 
----
+1. **Holiday blindness.** The original LightGBM had only basic calendar columns and four rental lags; AutoReg had only lags. UCI marks only weekday-observed holidays, so 25 Dec 2011 (a Sunday) had `holiday = 0` although rentals fell to 754, and Christmas Eve 2012 looked like a normal working Monday: LightGBM forecast 4,582 against 920 actual. Confirmed by reading `day.csv` and the original `forecasts.csv`.
+2. **No weather.** All weather was excluded; the models only reacted a day late through `lag_24`.
+3. **No uncertainty.** The app showed a single number and a warning banner. On 25 Dec 2012 LightGBM forecast 2,636 against 1,013 actual.
+4. **Hardcoded numbers and thin validation.** `app.py` hardcoded the tuning MAE values and percentages, and the counterfactual checks covered only 4 Dec.
 
-## 3. New Features and Leakage-Safe Weather Handling
+## 2. Files changed
 
-### Holiday & Calendar Features (known years in advance)
-- **Corrected `holiday` and `workingday`:** Fixed known US calendar holidays that fell on weekends (`2011-01-01`, `2011-12-25`, `2012-01-01`) so Christmas Day and New Year's Day are always flagged `holiday = 1, workingday = 0` in addition to DC observed holidays.
-- **`is_day_before_holiday`:** Flags Christmas Eve (24 Dec 2011 & 24 Dec 2012), New Year's Eve (31 Dec 2012), Thanksgiving Eve, etc.
-- **`is_day_after_holiday`:** Flags 26 Dec 2011, 26 Dec 2012, Black Friday, etc.
-- **`is_holiday_week`:** Flags major multi-day holiday periods known from the calendar (Christmas–New Year week Dec 24–Jan 2, and Thanksgiving week Wed–Sun).
-- Applied to **LightGBM** and as exogenous regressors (`exog`) in **AutoReg**. **Seasonal Naive** was kept completely unchanged.
+| File | What and why |
+|---|---|
+| `forecast_pipeline.py` | New. One reproducible pipeline: features, three weather versions, validation-only tuning, ranges, explanations, counterfactual checks, all output files. |
+| `app.py` | One-line summary at the top; shaded range chart; weather labels; separate offline-experiment table; no hardcoded numbers; 28-day MAE, RMSE and coverage; new wording. |
+| `test_leakage.py` | New. Future rental and future weather tests (headline), plus a test that documents why the simulated version is offline only. |
+| `test_consistency.py` | New. Checks that all files come from the same run and agree, and that the docs quote the same numbers. |
+| `test_app.py` | New. App smoke tests (normal day, 25 Dec, all models, all tabs, wording). |
+| `forecasts.csv`, `model_comparison.csv`, `validation_comparison.csv`, `tuning_results.csv`, `tuning_summary.csv`, `counterfactual_validation.csv`, `explanations.json`, `metadata.json` | Regenerated in one run. |
+| `weather_variant_comparison.csv` | New. Weather versions side by side. |
+| `README.md`, `EXPLAINABILITY.md`, `CHANGES_REPORT.md` | Rewritten to match the run. The README video placeholder was not touched. |
+| `requirements.txt`, `requirements-training.txt` | Added altair; pinned pytest; changed shap pin (above). |
+| `.gitignore`, `.vscode/settings.json` | `.venv/` and `data/` ignored; editor uses `.venv`. |
 
-### Weather Handling (Two Options Compared on Validation Only)
-Because the UCI dataset has no archived day-ahead weather forecasts, two leakage-safe options were built and compared strictly on the validation window (`6 Nov – 3 Dec 2012`):
+Not touched: `DEMO_SCRIPT.md` (its numbers are from the original project), the README video placeholder, the old notebook, the 4–31 Dec test period, and the Seasonal Naive baseline.
 
-- **Option (a) Weather persistence:** Uses the previous day's last observed weather strictly before midnight (`< day`) repeated across the 24 target hours.
-- **Option (b) Simulated day-ahead forecast (honestly labeled as simulated):** Takes hourly weather and adds seeded (`seed = 42`) random noise sized like typical 24-hour weather forecast errors, applied **identically in training and forecasting** so the model learns not to over-trust weather and **never** sees exact true target-day weather:
-  - Temperature (`fc_temp`): Gaussian noise `SD = 0.05` (~2.05°C on UCI's 41°C scale), clipped to `[0, 1]`.
-  - Humidity (`fc_hum`): Gaussian noise `SD = 0.10` (~10 percentage points), clipped to `[0, 1]`.
-  - Wind speed (`fc_windspeed`): Gaussian noise `SD = 0.09` (~6.0 km/h on UCI's 67 km/h scale), clipped to `[0, 1]`.
-  - Weather category (`fc_weathersit`): 82% exact match, 9% `+1` category, 9% `-1` category, clipped to `1..4`.
+## 3. Features and how weather is handled without leaking
 
-#### Validation Comparison of Weather Options (6 Nov – 3 Dec 2012)
+**Holiday and calendar inputs (known in advance):** holiday, working day, day before a holiday, day after a holiday, holiday week (24 Dec–2 Jan and Thanksgiving Wed–Sun). Fixed-date holidays on weekends were corrected. Checked: 24 Dec 2012 is day-before-holiday and holiday-week; 25 Dec 2012 is holiday and holiday-week. Used by LightGBM and AutoReg.
 
-| Weather Option | LightGBM Val MAE | LightGBM Val RMSE | AutoReg Val MAE | AutoReg Val RMSE |
-|---|---:|---:|---:|---:|
-| No weather (holiday/calendar + lags only) | 52.74 | 84.91 | 57.87 | 90.75 |
-| Option (a): Weather persistence | 54.97 | 87.78 | **57.58** | 90.32 |
-| Option (b): Simulated day-ahead forecast | **44.61** | **71.11** | 58.20 | **88.96** |
+**Weather, three versions compared (the dataset has no historical forecasts):**
 
-- **Result:** Option (a) weather persistence **hurt** LightGBM validation MAE (`54.97` vs `52.74` without weather) because yesterday's late-night weather poorly reflects tomorrow's daytime temperature and weather fronts. Option (b) simulated day-ahead forecast cut LightGBM validation MAE from `52.74` to **`44.61`** (`-15.4%`) and RMSE from `84.91` to **`71.11`**, so Option (b) was selected on validation data. On AutoReg, linear weather slightly raised validation MAE (`58.20` vs `57.87`) while improving validation RMSE (`88.96` vs `90.75`).
+| Version | Available at forecast time? | Used for |
+|---|---|---|
+| **Previous-day weather persistence**: last weather observed before midnight, carried across the day | **Yes** | **Headline** |
+| Calendar and holidays only (no weather) | Yes | Reference row |
+| **Simulated weather forecast, offline experiment**: true weather of the forecast day plus seeded noise (seed 42; temperature SD 0.05, humidity SD 0.10, wind SD 0.09 on 0–1 scales; sky category 82% exact, ±1 category 9% each way). Same noise in training. | **No** (starts from true target-day weather) | Separate table only |
 
----
+Leakage tests: changing rentals or weather at or after the forecast time does not change the headline forecast; persistence weather equals the last observation before midnight; the simulated version does change when target-day truth changes (confirming it must not be a headline).
 
-## 4. Hyperparameter Tuning (Validation Data Only)
+## 4. Tuning (validation period only, headline inputs)
 
-Retuned LightGBM strictly on `6 Nov – 3 Dec 2012` using the 8-experiment grid (`num_leaves` ∈ `{31, 15}`, `learning_rate` ∈ `{0.05, 0.10}`, `lags` ∈ `{[24, 48, 168, 336], [24, 168]}`, `max_depth = 5`, `200` rounds):
+Eight settings tried (leaves 31 or 15; learning rate 0.05 or 0.10; 4 lags or 2 lags). **Tuning did not help:** the original settings were best (validation MAE 52.54). Alternatives scored 55.30 (15 leaves), 54.97 (learning rate 0.10) and 58.03 (2 lags). Original settings kept. The test period was never used for tuning or model selection.
 
-- **Baseline config (Exp 1):** 31 leaves, learning rate 0.05, 4 lags → Validation MAE = **46.36**
-- **Selected config (Exp 3):** 31 leaves, learning rate **0.10**, max depth 5, **4 lags** (`24, 48, 168, 336`) → Validation MAE = **44.61** (a **3.77%** validation MAE reduction).
-- **What did not help:** Reducing leaves to 15 worsened validation MAE (`47.59`), dropping to 2 lags worsened validation MAE (`51.55`), and an exploratory test of `max_depth = 7` overfit the single 28-day validation window (selecting 2 lags by 0.08 MAE, which generalized poorly to December), so `max_depth = 5` was retained.
+## 5. Results over the full 28-day test period (4–31 Dec 2012, 670 observed hours)
 
----
+### Headline (forecast-time information only) versus the original project
 
-## 5. Before vs After Results (Held-Out Test: 4–31 Dec 2012, 670 Observed Hours)
-
-### Overall Model Comparison
-
-| Model | MAE Before | MAE After | RMSE Before | RMSE After | CPU Time Before | CPU Time After | MAE vs Baseline (After) |
+| Model | MAE before | **MAE now** | RMSE before | **RMSE now** | Range coverage now | CPU time before | CPU time now |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Seasonal Naive *(unchanged)* | 62.88 | **62.88** | 110.18 | **110.18** | 0.0727 s | 0.0964 s | 0.00% |
-| LightGBM *(selected)* | 57.11 | **46.92** | 92.68 | **71.78** | 0.3400 s | 0.5823 s | **+25.38%** |
-| AutoReg | 57.76 | **49.50** | 93.88 | **79.12** | 0.1316 s | 0.4729 s | **+21.27%** |
+| Seasonal Naive (unchanged) | 62.88 | **62.88** | 110.18 | **110.18** | 84.93% (569/670) | 0.0727 s | 0.1010 s |
+| LightGBM (selected on validation) | 57.11 | **46.20** | 92.68 | **72.48** | 78.21% (524/670) | 0.3400 s | 0.6921 s |
+| AutoReg | 57.76 | **50.95** | 93.88 | **83.60** | 80.45% (539/670) | 0.1316 s | 0.4628 s |
 
-Total end-to-end CPU evaluation time across all 3 models: **1.15 seconds** (well under the 600-second limit).
+LightGBM is 26.52% better than Seasonal Naive on MAE (was 9.18%); AutoReg 18.96% (was 8.14%). "Before" had no prediction range. Average hourly range width: 144.63 (LightGBM), 167.70 (AutoReg), 236.10 (Seasonal Naive).
 
-### Christmas Eve (24 Dec 2012) and Christmas Day (25 Dec 2012)
+Validation (6 Nov–3 Dec): LightGBM 52.54 MAE / 83.72 RMSE; AutoReg 57.58 / 90.32; Seasonal Naive 80.53 / 126.89.
 
-| Date | Actual *(obs hrs)* | Model | Forecast Before | Forecast After | After 80% Range (10th–90th) |
-|---|---:|---|---:|---:|---:|
-| **24 Dec 2012** (Christmas Eve) | **920** *(23/24)* | LightGBM | 4,582 | **3,084** | 1,094 – 4,781 |
-| **24 Dec 2012** (Christmas Eve) | **920** *(23/24)* | AutoReg | 4,252 | **2,925** | 1,025 – 4,970 |
-| **24 Dec 2012** (Christmas Eve) | **920** *(23/24)* | Seasonal Naive | 4,585 | **4,585** | 1,761 – 7,601 |
-| **25 Dec 2012** (Christmas Day) | **1,013** *(23/24)* | LightGBM | 2,636 | **2,567** | 476 – 5,558 |
-| **25 Dec 2012** (Christmas Day) | **1,013** *(23/24)* | AutoReg | 4,552 | **3,339** | 1,401 – 5,384 |
-| **25 Dec 2012** (Christmas Day) | **1,013** *(23/24)* | Seasonal Naive | 5,557 | **5,557** | 2,642 – 8,573 |
+### Runtime
 
----
+Training plus rolling 28-day forecasts for all three models: **1.26 s** CPU. Whole `forecast_pipeline.py` (three weather versions, tuning, SHAP, 38 counterfactual checks, writing files): about 37 s inside the script, 44.8 s wall clock including Python start-up on this machine. Limit: 10 minutes.
 
-## 6. Prediction Range Coverage (Target: 80% — 10th to 90th Percentile)
+### Weather versions side by side (test; the offline experiment is a separate row group)
 
-- **LightGBM** (Quantile LightGBM `alpha=0.10, 0.90` + validation-only Conformalized Quantile Regression padding `q_cal = 13.21`):
-  - **83.28%** coverage (`558 / 670` observed test hours), average hourly band width `142.3` rentals.
-  - On 25 Dec 2012, the actual total (`1,013`) falls inside the daily 80% range (`476–5,558`), and the app flags **Low confidence**.
-- **AutoReg** (validation hourly residual 10th–90th percentiles): **78.81%** coverage (`528 / 670`).
-- **Seasonal Naive** (validation hourly residual 10th–90th percentiles): **84.93%** coverage (`569 / 670`).
+| Weather input | Forecast-time only? | LightGBM MAE | LightGBM RMSE | LightGBM coverage | AutoReg MAE | AutoReg RMSE | AutoReg coverage |
+|---|---|---:|---:|---:|---:|---:|---:|
+| **Previous-day persistence (headline)** | Yes | **46.20** | **72.48** | 78.21% | **50.95** | **83.60** | 80.45% |
+| Calendar and holidays only | Yes | 50.99 | 83.11 | 82.54% | 51.61 | 84.59 | 79.55% |
+| *Simulated weather forecast, offline experiment* | **No** | *46.92* | *71.78* | *83.28%* | *49.50* | *79.12* | *78.81%* |
 
----
+Validation MAE for the same rows (LightGBM / AutoReg): persistence 52.54 / 57.58; calendar only 52.74 / 57.87; simulated 44.61 / 58.20. On validation the simulated forecast looked far better for LightGBM, but on the test period it was no better than persistence (MAE 46.92 vs 46.20). Persistence beat "no weather" clearly on the test period (46.20 vs 50.99) but only slightly on validation (52.54 vs 52.74), so the weather benefit is real on test but small and not proven on this short validation window.
 
-## 7. Validation Checks & Leakage Tests
+## 6. Christmas Eve and Christmas Day (LightGBM headline unless stated)
 
-- **Counterfactual explanation validation (`counterfactual_validation.csv`):**
-  - Expanded to **38 checks across 6 dates** (`2012-12-04`, `2012-12-09`, `2012-12-16`, `2012-12-24`, `2012-12-25`, `2012-12-26`).
-  - **38 / 38 Supported** (100% directional agreement), including explicit holiday counterfactuals (`25 Dec LightGBM`: SHAP `−1,288.8` vs counterfactual `−2,006.4`; `24 Dec LightGBM`: SHAP `−734.9` vs counterfactual `−961.7`) and weather counterfactuals (`26 Dec LightGBM`: SHAP `−1,788.3` vs counterfactual `−1,719.3`).
-- **Leakage test suite (`test_leakage.py`):**
-  - Ran `pytest -v test_leakage.py`: **8 / 8 passed**. Confirmed that mutating future rentals (`>= day`) or future observed/post-day weather never changes any model's forecast for `day`, that simulated weather never equals exact observed weather, and that no forbidden columns enter the feature matrix.
-- **Local Streamlit app verification:**
-  - Verified with `streamlit.testing.v1.AppTest` across a normal day (`2012-12-04`), Christmas Day (`2012-12-25`), all 3 models, the Model comparison tab, and the Explanation validation tab — **zero errors and zero warnings**.
+| Date | Actual (23 of 24 hours observed) | Original project | **Now** | Now: 80% daily range |
+|---|---:|---:|---:|---|
+| 24 Dec 2012 | 920 | 4,582 | **3,071** | 1,632–5,458 |
+| 25 Dec 2012 | 1,013 | 2,636 | **2,009** | 949–5,925 |
 
----
+Other models on 24 / 25 Dec (24-hour totals): AutoReg 3,586 / 3,431 (original 4,252 / 4,552); Seasonal Naive 4,585 / 5,557 (unchanged). Offline experiment, LightGBM: 3,084 / 2,567.
 
-## 8. What Did Not Work Well and Known Limits
+The 25 Dec forecast is now about 2.0 times the actual (was 2.6 times) and the actual lies inside the range. The 24 Dec forecast is still more than 3 times the actual, and the actual is **below** the daily range. LightGBM's 25 Dec hourly MAE is 45.86 and RMSE 64.08 (23 hours), against 71.83 and 98.26 originally. This is one day each, not a general result.
 
-1. **Christmas Day point forecast is still high (2,567 vs 1,013 actual):**
-   - Although overall LightGBM test MAE dropped by **17.8%** (`57.11 → 46.92`), Christmas Eve error dropped by **1,498 rentals** (`4,582 → 3,084`), and AutoReg Christmas Day dropped by **1,213 rentals** (`4,552 → 3,339`), LightGBM on 25 Dec only moved slightly from `2,636` to `2,567`.
-   - **Honest reason:** In a 2-year dataset, there is only **one** prior Christmas in training (`2011-12-25`), while most US holidays in training are warm-weather holidays (July 4, Memorial Day, Labor Day) with 5,000–7,400 rentals. Without leaking test data or hardcoding a Christmas-specific rule, a general ML model cannot fully predict an extreme 80% single-day collapse from one prior year. The new **80% prediction band (`476–5,558`)** and **Low confidence** flag now communicate this risk honestly to operators.
-2. **Weather persistence (Option a) did not help LightGBM:** It degraded validation MAE from `52.74` to `54.97`.
-3. **Simulated weather is not a real historical forecast archive:** Option (b) is an honest, reproducible simulation of 24-hour forecast error; real-world deployment would plug in an actual weather API forecast (e.g., NOAA/NWS).
-4. **System-wide totals only:** Station-level redistribution still requires live dock/inventory data.
+## 7. Prediction range coverage (10th–90th percentile, target 80%)
+
+Over all 28 days (670 observed hours): LightGBM 78.21% (524/670), AutoReg 80.45% (539/670), Seasonal Naive 84.93% (569/670). LightGBM is slightly under the 80% target.
+
+## 8. Validation checks and test results
+
+- **Counterfactual explanation checks:** 38 checks on 6 days (4, 9, 16, 24, 25, 26 Dec), including holiday and weather factors. **38 of 38 supported** the stated direction. Example: LightGBM on 25 Dec attributed −1,444 rentals to the holiday; switching the holiday flags off raised the forecast by 1,877.
+- **Leakage tests, consistency tests, app tests:** see the pytest result in section 9.
+- **Consistency:** `metadata.json` holds a fingerprint of every output file; `test_consistency.py` fails if any file was changed or is stale, recomputes MAE, RMSE and coverage from `forecasts.csv`, checks the explanation totals against the forecasts, and checks that the docs quote the same numbers. AutoReg's hand-written forecast also equals statsmodels' own forecast.
+
+## 9. Environment and run results
+
+| Step | Result |
+|---|---|
+| `.venv` and install of both requirements files | Passed (`pandas 2.2.3`, `numpy 2.4.6`, `lightgbm 4.6.0`, `statsmodels 0.15.0`, `shap 0.51.0`, `streamlit 1.68.0`, `altair 6.4.0`, `pytest 9.2.0`) |
+| `python forecast_pipeline.py` | Passed, no errors; 1.26 s CPU for 28-day train+forecast (3 models), 44.8 s wall clock |
+| `python -m pytest` | **31 passed, 0 failed, 0 skipped** in 15.25 s (`test_app.py`, `test_consistency.py`, `test_leakage.py`) |
+| `streamlit run app.py` | Passed (`/_stcore/health` HTTP 200 `ok`, home page HTTP 200) |
+
+## 10. What did not work and known limits
+
+1. **Christmas is still poorly forecast.** Only one earlier Christmas exists in the data. 24 Dec is still over 3× the actual and below the range.
+2. **Tuning did not help** with forecast-time inputs; the original settings stayed.
+3. **Weather adds a modest gain.** The test-period gain from persistence weather (46.20 vs 50.99 MAE) was not matched on validation (52.54 vs 52.74). A real weather forecast could help more; the simulated experiment suggests it would on validation but not on test.
+4. **Range coverage is approximate** (LightGBM 78.21% vs 80% target).
+5. **`shap` is pinned to 0.51.0**, not 0.54.1 (needs Python 3.12). The earlier notebook run used other library versions; `forecast_pipeline.py` results were identical when re-run on the pinned versions for the simulated variant.
+6. **Demand estimate only.** No station inventory exists in the data, so nothing here says how many bikes to stock or move.
+7. **Not updated:** `DEMO_SCRIPT.md` still quotes the original project's numbers, and the old notebook still holds the original pipeline.
+8. **Small wording issue:** a caution line can read "1 historical rental inputs were missing" (singular/plural).
