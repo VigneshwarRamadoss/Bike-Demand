@@ -1,6 +1,6 @@
 """
 App smoke tests (Streamlit AppTest): the app must load and render without exceptions for a normal day,
-Christmas Day, all three models, and every tab.
+24 Dec, Christmas Day, all three models, and every tab.
 """
 
 import datetime
@@ -25,7 +25,7 @@ def test_initial_load_and_tabs(app):
     assert [t.label for t in app.tabs] == ["Demand planner", "Model comparison", "Explanation validation"]
 
 
-@pytest.mark.parametrize("day", [datetime.date(2012, 12, 4), datetime.date(2012, 12, 25)])
+@pytest.mark.parametrize("day", [datetime.date(2012, 12, 4), datetime.date(2012, 12, 24), datetime.date(2012, 12, 25)])
 @pytest.mark.parametrize("model", MODELS)
 def test_day_and_model_combinations(app, day, model):
     app.date_input[0].set_value(day).run()
@@ -34,15 +34,18 @@ def test_day_and_model_combinations(app, day, model):
     assert not app.exception, f"{day} / {model}: {app.exception}"
 
 
-def test_summary_banner_wording_on_christmas(app):
+def test_glance_card_wording_on_christmas(app):
     app.date_input[0].set_value(datetime.date(2012, 12, 25)).run()
-    banner_text = " ".join(m.value for m in list(app.warning) + list(app.info) + list(app.success))
-    assert "Tomorrow" in banner_text
-    assert "Confidence" in banner_text
-    assert "Peak hours" in banner_text
-    assert "Expected rentals (demand estimate)" in banner_text
-    lowered = banner_text.lower()
-    assert "bikes to prepare" not in lowered and "bikes to stock" not in lowered and "bikes to move" not in lowered
+    html_blocks = " ".join(m.value for m in app.markdown)
+    assert "Tomorrow at a glance" in html_blocks
+    assert "Low confidence" in html_blocks
+    assert "Expected rentals (demand estimate)" in html_blocks
+    assert "Top 3 peak hours" in html_blocks
+    assert "Check station stock before moving bikes." in html_blocks
+    assert "Why this forecast" in html_blocks
+    assert "How good is this model" in html_blocks
+    lowered = html_blocks.lower()
+    assert "bikes to prepare" not in lowered and "bikes to stock" not in lowered and "bikes to rebalance" not in lowered
 
 
 def test_comparison_tab_labels_the_offline_experiment(app):
@@ -56,4 +59,3 @@ def test_comparison_tab_labels_the_offline_experiment(app):
 def test_validation_tab_filter(app):
     app.selectbox[1].select("2012-12-25").run()
     assert not app.exception
-

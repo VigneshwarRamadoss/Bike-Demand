@@ -16,7 +16,7 @@ Show:
 - Predicted versus actual hourly chart.
 - Three peak hours: 08:00, 17:00 and 18:00.
 - Day-level and peak-hour explanations.
-- Operator recommendation to prepare by 07:00.
+- Operator summary ending with "Check station stock before moving bikes."
 
 ## 01:10-01:40 — Model Switch
 
