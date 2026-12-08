@@ -42,6 +42,7 @@ The headline model uses **calendar, holiday, and historical rental features only
 - **Christmas Day (25 Dec 2012, actual 1,013):** Headline LightGBM predicts **1,443** (daily 80% range `0 to 3,635`, actual inside the range, tagged `Low confidence` with only `1` earlier Christmas in past data).
 - **Christmas Eve (24 Dec 2012, actual 920):** Still overestimated at **2,906** (headline) and **2,605** (previous-day weather experiment), with actual demand below the daily 80% range (`1,954 to 4,051`).
 - **Tradeoff note:** On the previous-day weather experiment, the Christmas fix slightly worsened overall RMSE (`72.48` to `74.26`) while improving MAE (`46.20` to `45.76`). On the calendar-and-holidays headline model, both MAE (`41.50`) and RMSE (`64.84`) improved.
+- **Counterfactual explanation validation ([counterfactual_validation.csv](counterfactual_validation.csv)):** **26 / 26** checks supported across 6 test dates (`4, 9, 16, 24, 25, 26 December 2012`), verifying holiday and historical-demand attribution directions.
 
 ---
 

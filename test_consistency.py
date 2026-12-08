@@ -111,12 +111,33 @@ def test_holiday_evaluation_means_match_metadata_and_docs(files):
 
 def test_counterfactual_summary_matches_csv(files):
     cf, meta = files["checks"], files["meta"]["counterfactual_summary"]
-    assert meta["total_checks"] == len(cf)
-    assert meta["supported_checks"] == int((cf["Result"] == "Supported").sum())
+    total = len(cf)
+    supported = int((cf["Result"] == "Supported").sum())
+    assert meta["total_checks"] == total
+    assert meta["supported_checks"] == supported
     assert set(meta["dates_tested"]) == set(cf["Date"])
     assert len(meta["dates_tested"]) >= 5 and "2012-12-25" in meta["dates_tested"]
     tested = cf["Tested reason"].str.lower()
     assert tested.str.contains("holiday").any()
+
+    # Every doc must quote the same counterfactual count derived from the generated files
+    slash_str = f"{supported} / {total}"
+    of_str = f"{supported} of {total}"
+    for doc in ["README.md", "DEMO_SCRIPT.md"]:
+        assert slash_str in (ROOT / doc).read_text(encoding="utf-8"), f"{doc} missing {slash_str}"
+    for doc in ["EXPLAINABILITY.md", "CHANGES_REPORT.md"]:
+        assert of_str in (ROOT / doc).read_text(encoding="utf-8"), f"{doc} missing {of_str}"
+
+
+def test_notebook_local_and_colab_imports():
+    import ast
+    nb = json.loads((ROOT / "Bike_Demand_Forecasting.ipynb").read_text(encoding="utf-8"))
+    code_cells = ["".join(c["source"]) for c in nb["cells"] if c["cell_type"] == "code"]
+    assert "from IPython.display import display" in code_cells[0]
+    joined = "\n".join(code_cells)
+    assert "except ImportError:" in joined
+    for i, src in enumerate(code_cells):
+        ast.parse(src)
 
 
 def test_tuning_metadata_matches_tuning_files(files):
