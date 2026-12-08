@@ -1,5 +1,5 @@
 {
-  "run_id": "2026-12-08T07:38:56Z",
+  "run_id": "2026-12-08T08:16:32Z",
   "selected_model": "LightGBM",
   "test_start": "2012-12-04",
   "test_end": "2012-12-31",
@@ -7,8 +7,8 @@
   "val_end": "2012-12-03",
   "forecast_days": 28,
   "evaluated_hours": 670,
-  "cpu_runtime": 1.2608984999969834,
-  "pipeline_total_runtime_sec": 36.63,
+  "cpu_runtime": 3.404500399992685,
+  "pipeline_total_runtime_sec": 173.54,
   "software": {
     "python": "3.11.1",
     "pandas": "2.2.3",
@@ -16,6 +16,16 @@
     "lightgbm": "4.6.0",
     "statsmodels": "0.15.0",
     "shap": "0.51.0"
+  },
+  "holiday_fix": {
+    "target_transform": "log1p",
+    "holiday_sample_weight": 3.0,
+    "holiday_week_sample_weight": 1.8,
+    "pretest_holidays_evaluated": 13,
+    "pretest_holiday_before_mae": 61.49,
+    "pretest_holiday_after_mae": 56.54,
+    "pretest_holiday_before_mean_f_over_a": 1.17,
+    "pretest_holiday_after_mean_f_over_a": 0.88
   },
   "headline_weather": {
     "variant": "persistence",
@@ -41,42 +51,40 @@
     "Seasonal Naive": {
       "MAE": 62.8776,
       "RMSE": 110.1835,
-      "covered_hours": 569,
+      "covered_hours": 578,
       "evaluated_hours": 670,
-      "coverage_pct": 84.93,
-      "avg_hourly_width": 236.1
+      "coverage_pct": 86.27,
+      "avg_hourly_width": 243.01
     },
     "LightGBM": {
-      "MAE": 46.2,
-      "RMSE": 72.4835,
-      "covered_hours": 524,
+      "MAE": 45.7607,
+      "RMSE": 74.2575,
+      "covered_hours": 523,
       "evaluated_hours": 670,
-      "coverage_pct": 78.21,
-      "avg_hourly_width": 144.63
+      "coverage_pct": 78.06,
+      "avg_hourly_width": 124.89
     },
     "AutoReg": {
       "MAE": 50.9529,
       "RMSE": 83.6001,
-      "covered_hours": 539,
+      "covered_hours": 545,
       "evaluated_hours": 670,
-      "coverage_pct": 80.45,
-      "avg_hourly_width": 167.7
+      "coverage_pct": 81.34,
+      "avg_hourly_width": 171.96
     }
   },
   "tuning": {
     "num_experiments": 8,
-    "best_experiment": 1,
-    "original_mae": 52.5371,
-    "tuned_mae": 52.5371,
-    "error_reduction_pct": 0.0,
-    "best_num_leaves": 31,
+    "best_experiment": 6,
+    "original_mae": 48.8849,
+    "tuned_mae": 48.7093,
+    "error_reduction_pct": 0.36,
+    "best_num_leaves": 15,
     "best_learning_rate": 0.05,
     "best_max_depth": 5,
     "best_lags": [
       24,
-      48,
-      168,
-      336
+      168
     ]
   },
   "prediction_bands": {
@@ -85,25 +93,25 @@
       0.1,
       0.9
     ],
-    "lightgbm_cqr_pad": 5.53,
+    "lightgbm_cqr_pad": 2.52,
     "coverage_by_model": {
       "Seasonal Naive": {
-        "covered_hours": 569,
+        "covered_hours": 578,
         "evaluated_hours": 670,
-        "coverage_pct": 84.93,
-        "avg_hourly_width": 236.1
+        "coverage_pct": 86.27,
+        "avg_hourly_width": 243.01
       },
       "LightGBM": {
-        "covered_hours": 524,
+        "covered_hours": 523,
         "evaluated_hours": 670,
-        "coverage_pct": 78.21,
-        "avg_hourly_width": 144.63
+        "coverage_pct": 78.06,
+        "avg_hourly_width": 124.89
       },
       "AutoReg": {
-        "covered_hours": 539,
+        "covered_hours": 545,
         "evaluated_hours": 670,
-        "coverage_pct": 80.45,
-        "avg_hourly_width": 167.7
+        "coverage_pct": 81.34,
+        "avg_hourly_width": 171.96
       }
     }
   },
@@ -120,13 +128,14 @@
     ]
   },
   "artifacts": {
-    "forecasts.csv": "f6f19d5df8b10da0d314425f0c40ce38051e8bdffb73699b028201ddf621aa43",
-    "model_comparison.csv": "addde904ac5ab45cfa25c476da56c40c8cae6a6272e251966fc749bc0ab0e7b6",
-    "validation_comparison.csv": "63bf49974ac5b951591df49f2c459696daab9e945f986c732fcd7aff8a232acb",
-    "tuning_results.csv": "e6252bbac906c03a4ba28595faacd2cad296ff71380465b61b706e2f71d9a654",
-    "tuning_summary.csv": "15b8fb53988bd4493c050f362482b3d8a90c699a63678ae6eee67b4a7fa0993b",
-    "counterfactual_validation.csv": "47a3746533c2ac8c96bba9499716b4f6e0983ddc07163872a24e11a41139ac71",
-    "explanations.json": "2c5d6404ad3cd8c965b2f65af99407d6a5a903bf58f467e4a3df72f5bff023ae",
-    "weather_variant_comparison.csv": "54ee72c05ab667afedc9da2e39516a7147632ee7b02892d10064d4b72b5f0d2c"
+    "forecasts.csv": "a7018e15393fe1d5641d0b7af1d8daff82492cd0fd885f2d0b0827ffab550cdc",
+    "model_comparison.csv": "dcfd3126b48631662635e98f349a0c345084abb4fe49e622a8a55a465f3f062f",
+    "validation_comparison.csv": "2a56ff04d73126d5568d643e6816d64d15ca69d2d151aaa0b46701a42f8d3648",
+    "tuning_results.csv": "b18fd0e791d9dbe306f36d1f486e8da25e9dfde3cd96ceced765fa3cd9ffaff3",
+    "tuning_summary.csv": "4c56770daf3eab7ef669588bd3eacaafae029a9bd05148997577dd45df126c60",
+    "counterfactual_validation.csv": "1cefc71996a0e77049fbf6b42f6c0eaba26f7907a27b8c66812eb960625d1595",
+    "explanations.json": "ce2f0e55f69d9a93d84e7bc80194a8d470558029726186a19506db43f6e60220",
+    "weather_variant_comparison.csv": "02235fa5e1005c63d8a64827c80d99dbc34fcffe729cbafc67e6ae8436bf2663",
+    "holiday_evaluation.csv": "849a20aacaca1d368c0ec1c7541da0c274c2858f40faa3ed3a0c05119c6fabd3"
   }
 }

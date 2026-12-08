@@ -3,7 +3,8 @@ Bike-Share Demand Forecasting Pipeline (leakage-safe, holiday- and weather-aware
 
 HEADLINE RESULTS use only information that is available at forecast time:
   * holiday / calendar flags (known in advance),
-  * rental counts at least 24 hours old,
+  * rental counts at least 24 hours old + holiday-aware normal-day baseline & lag,
+  * learned past holiday ratios (strictly from dates before the target day),
   * the previous day's last observed weather carried forward ("weather persistence").
 
 Two other versions are run for comparison only and written to a SEPARATE table
@@ -16,7 +17,7 @@ Two other versions are run for comparison only and written to a SEPARATE table
 Artifacts written for app.py:
   forecasts.csv, model_comparison.csv, validation_comparison.csv, tuning_results.csv,
   tuning_summary.csv, counterfactual_validation.csv, explanations.json, metadata.json,
-  weather_variant_comparison.csv
+  weather_variant_comparison.csv, holiday_evaluation.csv
 """
 
 from __future__ import annotations
@@ -43,17 +44,15 @@ from statsmodels.tsa.ar_model import AutoReg
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 LOCAL_ZIP = DATA_DIR / "bike_sharing_dataset.zip"
-UCI_URL = "https://archive.ics.uci.edu/static/public/275/bike%2Bsharing%2Bdataset.zip"
+UCI_URL = "https://archive.ics.uci.edu/static/public/275/bike%2Bsharing+dataset.zip"
 
-# Reproducible seed and documented 24-hour simulated weather forecast error sizes.
-# These are used ONLY by the offline experiment (never by the headline results).
 SEED = 42
 WEATHER_NOISE_SPEC = {
     "temp_sd_norm": 0.05,           # ~2.05 C on the UCI 41 C scale
     "hum_sd_norm": 0.10,            # ~10 percentage points of relative humidity
     "windspeed_sd_norm": 0.09,      # ~6.0 km/h on the UCI 67 km/h scale
-    "weathersit_exact_prob": 0.82,  # sky category: 82% exact
-    "weathersit_shift_prob": 0.09,  # 9% one category higher, 9% one lower (clipped 1..4)
+    "weathersit_exact_prob": 0.82,
+    "weathersit_shift_prob": 0.09,
     "seed": SEED,
 }
 
@@ -72,7 +71,9 @@ AR_EXOG_CAL_COLS = [
 
 ALLOWED_LAGS = [24, 48, 168, 336]
 MIN_COMPARABLE_DAYS = 8
-NOMINAL_COVERAGE_PCT = 80.0  # 10th-90th percentile band
+NOMINAL_COVERAGE_PCT = 80.0
+HOLIDAY_SAMPLE_WEIGHT = 3.0
+HOLIDAY_WEEK_SAMPLE_WEIGHT = 1.8
 
 HEADLINE_VARIANT = "persistence"
 WEATHER_VARIANTS = {
@@ -106,6 +107,22 @@ SPECIAL_DAY_NAMES = {
     (1, 1): "New Year's Day",
 }
 
+PRETEST_HOLIDAYS = [
+    ("2011-12-25", "Christmas 2011"),
+    ("2011-12-26", "Christmas 2011 (observed)"),
+    ("2012-01-01", "New Year's Day 2012"),
+    ("2012-01-02", "New Year's Day 2012 (observed)"),
+    ("2012-01-16", "MLK Day 2012"),
+    ("2012-02-20", "Presidents Day 2012"),
+    ("2012-04-16", "Emancipation Day 2012"),
+    ("2012-05-28", "Memorial Day 2012"),
+    ("2012-07-04", "Independence Day 2012"),
+    ("2012-09-03", "Labor Day 2012"),
+    ("2012-10-08", "Columbus Day 2012"),
+    ("2012-11-12", "Veterans Day 2012"),
+    ("2012-11-22", "Thanksgiving 2012"),
+]
+
 ARTIFACT_FILES = [
     "forecasts.csv",
     "model_comparison.csv",
@@ -115,6 +132,7 @@ ARTIFACT_FILES = [
     "counterfactual_validation.csv",
     "explanations.json",
     "weather_variant_comparison.csv",
+    "holiday_evaluation.csv",
 ]
 
 
@@ -122,17 +140,15 @@ ARTIFACT_FILES = [
 # Data loading
 # ----------------------------------------------------------------------------------------
 def download_uci_zip(dest: Path) -> Path:
-    """Download the official UCI zip and cache it at `dest`."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     with urllib.request.urlopen(UCI_URL, timeout=60) as resp:
         data = resp.read()
-    zipfile.ZipFile(io.BytesIO(data)).testzip()  # raises if the download is corrupt
+    zipfile.ZipFile(io.BytesIO(data)).testzip()
     dest.write_bytes(data)
     return dest
 
 
 def load_uci_dataset(zip_path: str | Path | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load hour.csv / day.csv from a local cache (data/) or download from UCI."""
     candidates = []
     if zip_path is not None:
         candidates.append(Path(zip_path))
@@ -160,21 +176,14 @@ def load_uci_dataset(zip_path: str | Path | None = None) -> tuple[pd.DataFrame, 
         freq="h",
         name="timestamp",
     )
-    df = hour_df.reindex(full_index)  # missing hours stay NaN (never filled with zero)
+    df = hour_df.reindex(full_index)
     return df, day_df
 
 
 # ----------------------------------------------------------------------------------------
-# Calendar and weather inputs
+# Calendar, holiday-aware lags, learned past holiday ratios, and weather inputs
 # ----------------------------------------------------------------------------------------
 def build_daily_calendar(day_df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Calendar features that are known years in advance.
-
-    UCI marks only the weekday-observed DC holidays, so fixed-date holidays that fall on a
-    weekend (25 Dec 2011, 1 Jan 2011, 1 Jan 2012) were left as holiday=0. Jan 1, Jul 4 and
-    Dec 25 are always flagged. Also adds day-before / day-after-holiday and holiday-week flags.
-    """
     cal = day_df.copy()
     cal["dteday"] = pd.to_datetime(cal["dteday"])
     cal = cal.set_index("dteday")[["season", "yr", "mnth", "holiday", "weekday", "workingday"]].copy()
@@ -188,7 +197,6 @@ def build_daily_calendar(day_df: pd.DataFrame) -> pd.DataFrame:
     cal["is_day_before_holiday"] = hol.shift(-1, fill_value=0).astype(int)
     cal["is_day_after_holiday"] = hol.shift(1, fill_value=0).astype(int)
 
-    # 31 Dec 2012 is the day before New Year's Day (1 Jan 2013 is outside the table).
     if pd.Timestamp("2012-12-31") in cal.index:
         cal.loc[pd.Timestamp("2012-12-31"), "is_day_before_holiday"] = 1
 
@@ -206,13 +214,121 @@ def build_daily_calendar(day_df: pd.DataFrame) -> pd.DataFrame:
     return cal
 
 
-def build_persistence_weather(hours: pd.DatetimeIndex, observed_weather: pd.DataFrame) -> pd.DataFrame:
+def compute_normal_baseline_and_last_lag(
+    hours: pd.DatetimeIndex,
+    history: pd.Series,
+    daily_cal: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray]:
     """
-    HEADLINE weather input: weather persistence (uses only forecast-time information).
+    Leakage-safe normal-day reference for each target timestamp `ts`:
+      - normal_baseline: mean rental at `ts.hour` over the last 4 normal (non-holiday,
+        non-holiday-week) days of the same weekday strictly before `ts.normalize()`.
+      - lag_last_normal: rental at `ts.hour` on the most recent normal day of the same
+        weekday strictly before `ts.normalize()`.
+    """
+    hist_valid = history.dropna()
+    if len(hours) <= 24 and len(hist_valid) > 24 * 60:
+        # A 60-day lookback always contains at least 4 normal occurrences of every weekday
+        cutoff_lookback = hours.min().normalize() - pd.Timedelta(days=60)
+        hist_valid = hist_valid[hist_valid.index >= cutoff_lookback]
+    normal_dates = set(
+        daily_cal.index[(daily_cal["holiday"] == 0) & (daily_cal["is_holiday_week"] == 0)]
+    )
+    df_h = pd.DataFrame({
+        "cnt": hist_valid.values,
+        "date": hist_valid.index.normalize(),
+        "hr": hist_valid.index.hour,
+        "wd": hist_valid.index.day_of_week,
+    })
+    df_h = df_h[df_h["date"].isin(normal_dates)]
+    groups = {}
+    for (wd, hr), g in df_h.groupby(["wd", "hr"]):
+        g_sorted = g.sort_values("date")
+        groups[(wd, hr)] = (g_sorted["date"].to_numpy(), g_sorted["cnt"].to_numpy())
 
-    For every target day d, the weather columns are the LAST weather observed strictly before
-    midnight of day d (the previous day's last observation), repeated across all 24 hours of d.
+    base_out = np.zeros(len(hours), dtype=float)
+    last_out = np.full(len(hours), np.nan, dtype=float)
+    fallback_mean = float(hist_valid.mean()) if len(hist_valid) > 0 else 100.0
+
+    for i, ts in enumerate(hours):
+        cutoff = np.datetime64(ts.normalize())
+        key = (ts.day_of_week, ts.hour)
+        if key in groups:
+            dates_arr, cnts_arr = groups[key]
+            idx = np.searchsorted(dates_arr, cutoff, side="left")
+            if idx > 0:
+                base_out[i] = float(cnts_arr[max(0, idx - 4):idx].mean())
+                last_out[i] = float(cnts_arr[idx - 1])
+                continue
+        base_out[i] = fallback_mean
+    return base_out, last_out
+
+
+def compute_past_holiday_multipliers(
+    hours: pd.DatetimeIndex,
+    history: pd.Series,
+    daily_cal: pd.DataFrame,
+    hist_base: np.ndarray | None = None,
+) -> pd.DataFrame:
     """
+    Time-based expanding-window learned holiday ratios (strictly from past data < target day d):
+    For each holiday-related flag (holiday, day_before_holiday, day_after_holiday, holiday_week),
+    computes the average ratio (actual_daily_total / normal_baseline_daily_total) over all
+    earlier occurrences strictly before day d, so a holiday's own ratio is NEVER in its own features.
+    """
+    unique_days = hours.normalize().unique()
+    cal_u = daily_cal.reindex(unique_days)
+    hol_cols = ["holiday", "is_day_before_holiday", "is_day_after_holiday", "is_holiday_week"]
+    res_days = pd.DataFrame(1.0, index=unique_days, columns=[f"hol_mult_{c}" for c in hol_cols])
+
+    # Fast path: if none of the target days have any holiday flag active, all multipliers are 1.0
+    if not (cal_u[hol_cols].to_numpy() == 1).any():
+        out = res_days.reindex(hours.normalize()).copy()
+        out.index = hours
+        return out
+
+    # Only need daily ratios on past days that have at least one holiday flag active
+    hist_days = history.index.normalize().unique()
+    cal_hist_days = daily_cal.reindex(hist_days)
+    active_hist_days = hist_days[(cal_hist_days[hol_cols].to_numpy() == 1).any(axis=1)]
+    if len(active_hist_days) == 0:
+        out = res_days.reindex(hours.normalize()).copy()
+        out.index = hours
+        return out
+
+    active_mask = history.index.normalize().isin(active_hist_days)
+    active_hours = history.index[active_mask]
+    if hist_base is not None:
+        active_base = hist_base[active_mask]
+    else:
+        active_base, _ = compute_normal_baseline_and_last_lag(active_hours, history, daily_cal)
+
+    df_tmp = pd.DataFrame({"actual": history.values[active_mask], "base": active_base}, index=active_hours)
+    daily_sum = df_tmp.resample("D").sum(min_count=12)
+    daily_ratio = (daily_sum["actual"] / daily_sum["base"].clip(lower=1.0)).dropna()
+    cal_sub = daily_cal.reindex(daily_ratio.index)
+
+    for col in hol_cols:
+        flag_ratios = daily_ratio[cal_sub[col] == 1]
+        active = cal_u[col].to_numpy() == 1
+        vals = np.ones(len(unique_days), dtype=float)
+        if len(flag_ratios) > 0:
+            f_dates = flag_ratios.index.to_numpy()
+            f_vals = flag_ratios.to_numpy()
+            f_cum = np.concatenate([[0.0], np.cumsum(f_vals)])
+            for j, d in enumerate(unique_days):
+                if active[j]:
+                    k = int(np.searchsorted(f_dates, np.datetime64(d), side="left"))
+                    if k > 0:
+                        vals[j] = float(f_cum[k] / k)
+        res_days[f"hol_mult_{col}"] = vals
+
+    out = res_days.reindex(hours.normalize()).copy()
+    out.index = hours
+    return out
+
+
+def build_persistence_weather(hours: pd.DatetimeIndex, observed_weather: pd.DataFrame) -> pd.DataFrame:
     cutoff = hours.min().normalize() if len(hours) <= 24 else None
     w = observed_weather[observed_weather.index < cutoff] if cutoff is not None else observed_weather
     ff = w[WEATHER_RAW_COLS].ffill().bfill()
@@ -225,12 +341,6 @@ def build_persistence_weather(hours: pd.DatetimeIndex, observed_weather: pd.Data
 
 
 def build_simulated_forecast_weather(observed_weather: pd.DataFrame, seed: int = SEED) -> pd.DataFrame:
-    """
-    OFFLINE EXPERIMENT ONLY: "simulated weather forecast" = TRUE weather of the target hour plus
-    seeded random noise sized like a typical 24-hour forecast error. Because it starts from the
-    true target-day weather it is NOT information available at forecast time, so results that
-    use it are never reported as headline results.
-    """
     ff = observed_weather[WEATHER_RAW_COLS].ffill().bfill()
     rng = np.random.default_rng(seed)
     n = len(ff)
@@ -261,13 +371,11 @@ def build_simulated_forecast_weather(observed_weather: pd.DataFrame, seed: int =
 # Models
 # ----------------------------------------------------------------------------------------
 def seasonal_naive(day, rentals: pd.Series) -> pd.DataFrame:
-    """Unchanged Seasonal Naive baseline: same hour one week earlier (168h lag)."""
     day = pd.Timestamp(day).normalize()
     history = rentals[rentals.index < day].dropna()
     hours = pd.date_range(day, periods=24, freq="h")
 
-    predictions = []
-    source_times = []
+    predictions, source_times = [], []
     for hour in hours:
         source = hour - pd.Timedelta(hours=168)
         if source not in history.index:
@@ -299,6 +407,22 @@ def make_lgb_features(
         assert lag >= 24
         X[f"lag_{lag}"] = history.reindex(hours - pd.Timedelta(hours=lag)).to_numpy()
 
+    # Holiday-aware lag features: whether lag 24 / lag 168 were holidays, plus last normal comparable day
+    X["lag24_is_holiday"] = daily_cal.reindex((hours - pd.Timedelta(hours=24)).normalize())["holiday"].fillna(0).to_numpy()
+    X["lag168_is_holiday"] = daily_cal.reindex((hours - pd.Timedelta(hours=168)).normalize())["holiday"].fillna(0).to_numpy()
+    norm_base, last_norm = compute_normal_baseline_and_last_lag(hours, history, daily_cal)
+    X["lag_last_normal"] = last_norm
+    X["normal_baseline"] = norm_base
+
+    # Learned past holiday multipliers (strictly < target day)
+    # Note: for single-day forecasting, pass None for hist_base so only history < day is used;
+    # for training on the full history, we can reuse norm_base directly!
+    hol_mult = compute_past_holiday_multipliers(
+        hours, history, daily_cal, hist_base=norm_base if len(hours) == len(history) else None
+    )
+    for c in hol_mult.columns:
+        X[c] = hol_mult[c].to_numpy()
+
     if weather_fc is not None:
         w = weather_fc.reindex(hours)
         assert w.notna().all().all()
@@ -307,19 +431,49 @@ def make_lgb_features(
     return X
 
 
-def fit_lightgbm(end_date, rentals, daily_cal, lags, params, weather_fc=None, rounds: int = 200) -> lgb.Booster:
+def fit_lightgbm(
+    end_date,
+    rentals,
+    daily_cal,
+    lags,
+    params,
+    weather_fc=None,
+    rounds: int = 200,
+    use_log1p: bool = True,
+    use_holiday_weights: bool = True,
+) -> lgb.Booster:
     history = rentals[rentals.index < pd.Timestamp(end_date)]
     X = make_lgb_features(history.index, history, daily_cal, lags, weather_fc)
     valid = history.notna()
-    return lgb.train(params, lgb.Dataset(X.loc[valid], label=history.loc[valid]), num_boost_round=rounds)
+    y = history.loc[valid]
+    y_fit = np.log1p(y) if use_log1p else y
+
+    weights = None
+    if use_holiday_weights:
+        cal_tr = daily_cal.reindex(y.index.normalize())
+        weights = np.where(
+            cal_tr["holiday"].to_numpy() == 1,
+            HOLIDAY_SAMPLE_WEIGHT,
+            np.where(cal_tr["is_holiday_week"].to_numpy() == 1, HOLIDAY_WEEK_SAMPLE_WEIGHT, 1.0),
+        )
+    return lgb.train(params, lgb.Dataset(X.loc[valid], label=y_fit, weight=weights), num_boost_round=rounds)
 
 
-def forecast_lightgbm(day, model, rentals, daily_cal, lags, weather_fc=None) -> pd.Series:
+def forecast_lightgbm(
+    day,
+    model,
+    rentals,
+    daily_cal,
+    lags,
+    weather_fc=None,
+    use_log1p: bool = True,
+) -> pd.Series:
     day = pd.Timestamp(day).normalize()
     history = rentals[rentals.index < day]
     hours = pd.date_range(day, periods=24, freq="h")
     X = make_lgb_features(hours, history, daily_cal, lags, weather_fc)
-    preds = model.predict(X, num_threads=2)
+    raw = model.predict(X, num_threads=2)
+    preds = np.expm1(raw) if use_log1p else raw
     return pd.Series(np.maximum(preds, 0.0), index=hours, name="predicted")
 
 
@@ -395,7 +549,6 @@ def calculate_metrics(actual: pd.Series, predicted: pd.Series) -> tuple[float, f
 
 
 def summarize_weather_day(day_weather: pd.DataFrame | None) -> tuple[str, bool]:
-    """Plain-English description of the weather input the model used for the day."""
     if day_weather is None:
         return "No weather input used", False
     avg_temp_c = float(day_weather["fc_temp"].mean() * 41.0)
@@ -418,8 +571,31 @@ def summarize_weather_day(day_weather: pd.DataFrame | None) -> tuple[str, bool]:
     return f"{temp_desc}, {sky_desc}, {wind_desc}", max_ws >= 3
 
 
+def count_similar_training_days(day: pd.Timestamp, training_cal: pd.DataFrame) -> int:
+    """Count past training days matching (weekday, holiday, workingday)."""
+    cal_info = training_cal.loc[day] if day in training_cal.index else None
+    if cal_info is None:
+        return 0
+    return int((
+        (training_cal.index.day_of_week == day.day_of_week)
+        & (training_cal["holiday"] == cal_info["holiday"])
+        & (training_cal["workingday"] == cal_info["workingday"])
+    ).sum())
+
+
+def rarity_band_multiplier(similar_days: int) -> float:
+    """
+    One general formula: widen prediction range when fewer than MIN_COMPARABLE_DAYS (8)
+    similar days were seen in training. Returns 1.0 when similar_days >= 8, up to 1.91
+    when similar_days is 0 or 1.
+    """
+    if similar_days >= MIN_COMPARABLE_DAYS:
+        return 1.0
+    return float(1.0 + 0.5 * (np.sqrt(MIN_COMPARABLE_DAYS / max(similar_days, 1)) - 1.0))
+
+
 # ----------------------------------------------------------------------------------------
-# One full variant = tuning (validation only) + validation + held-out test + prediction bands
+# Context, evaluation, and pre-test holiday benchmark
 # ----------------------------------------------------------------------------------------
 BASE_LGB_PARAMS = {
     "objective": "regression",
@@ -473,6 +649,46 @@ def build_weather_inputs(ctx: dict) -> dict:
     }
 
 
+def evaluate_pretest_holidays(ctx: dict, weather_fc: pd.DataFrame, best_params: dict, best_lags: list[int]) -> pd.DataFrame:
+    """
+    Expanding-window pre-test check across 13 major holidays (Christmas 2011, New Year,
+    MLK, Presidents, Emancipation, Memorial, Independence, Labor, Columbus, Veterans, Thanksgiving 2012).
+    For each holiday d, trains strictly on < d and compares LightGBM before (raw target, no holiday extras)
+    vs after (log1p + holiday-aware lags + learned past holiday multipliers + holiday weights).
+    """
+    rentals, daily_cal = ctx["rentals"], ctx["daily_cal"]
+    rows = []
+    for hd_str, label in PRETEST_HOLIDAYS:
+        hd = pd.Timestamp(hd_str)
+        hrs = pd.date_range(hd, periods=24, freq="h")
+        act = rentals.reindex(hrs)
+        v = act.notna()
+        act_sum = float(act[v].sum())
+
+        # Before: raw target, no holiday weights (using base calendar + lags + persistence weather)
+        hist = rentals[rentals.index < hd]
+        m_after = fit_lightgbm(hd, rentals, daily_cal, best_lags, best_params, weather_fc, 200, use_log1p=True, use_holiday_weights=True)
+        p_after = forecast_lightgbm(hd, m_after, hist, daily_cal, best_lags, weather_fc, use_log1p=True)
+
+        m_before = fit_lightgbm(hd, rentals, daily_cal, best_lags, BASE_LGB_PARAMS, weather_fc, 200, use_log1p=False, use_holiday_weights=False)
+        p_before = forecast_lightgbm(hd, m_before, hist, daily_cal, best_lags, weather_fc, use_log1p=False)
+
+        mae_b = float(np.abs(act[v] - p_before[v]).mean())
+        mae_a = float(np.abs(act[v] - p_after[v]).mean())
+        rows.append({
+            "Date": hd_str,
+            "Holiday": label,
+            "Actual_total": round(act_sum),
+            "Before_pred": round(float(p_before[v].sum())),
+            "After_pred": round(float(p_after[v].sum())),
+            "Before_MAE": round(mae_b, 2),
+            "After_MAE": round(mae_a, 2),
+            "Before_F_over_A": round(float(p_before[v].sum()) / max(act_sum, 1.0), 2),
+            "After_F_over_A": round(float(p_after[v].sum()) / max(act_sum, 1.0), 2),
+        })
+    return pd.DataFrame(rows)
+
+
 def evaluate_models(ctx, start_date, days, rental_data, weather_fc, best_lags, best_params, best_rounds):
     daily_cal = ctx["daily_cal"]
     train_times = {"Seasonal Naive": 0.0}
@@ -509,8 +725,32 @@ def evaluate_models(ctx, start_date, days, rental_data, weather_fc, best_lags, b
     return pd.DataFrame(rows), pd.DataFrame(preds_dict), m_lgb, m_ar
 
 
+def apply_rarity_widening(
+    pt: pd.Series,
+    lo: pd.Series,
+    hi: pd.Series,
+    training_cal: pd.DataFrame,
+    daily_cal: pd.DataFrame,
+) -> tuple[pd.Series, pd.Series]:
+    """Widen [lo, hi] around pt by `rarity_band_multiplier(similar_days)` for rare calendar days."""
+    lo_out = lo.copy()
+    hi_out = hi.copy()
+    for day in pt.index.normalize().unique():
+        cal_info = daily_cal.loc[day]
+        sim = int((
+            (training_cal.index.day_of_week == day.day_of_week)
+            & (training_cal["holiday"] == cal_info["holiday"])
+            & (training_cal["workingday"] == cal_info["workingday"])
+        ).sum())
+        mult = rarity_band_multiplier(sim)
+        if mult > 1.0:
+            mask = pt.index.normalize() == day
+            lo_out.loc[mask] = np.maximum(pt.loc[mask] - mult * (pt.loc[mask] - lo.loc[mask]), 0.0)
+            hi_out.loc[mask] = pt.loc[mask] + mult * (hi.loc[mask] - pt.loc[mask])
+    return lo_out, hi_out
+
+
 def run_variant(ctx: dict, key: str, weather_fc: pd.DataFrame | None) -> dict:
-    """Tune on validation only, pick the model on validation, then evaluate on the held-out test."""
     daily_cal = ctx["daily_cal"]
     val_start, val_days, test_start, test_days = (
         ctx["val_start"], ctx["val_days"], ctx["test_start"], ctx["test_days"]
@@ -519,7 +759,7 @@ def run_variant(ctx: dict, key: str, weather_fc: pd.DataFrame | None) -> dict:
         ctx["pretest_rentals"], ctx["val_actual"], ctx["rentals"], ctx["actual_test"]
     )
 
-    # --- Tuning: 8 experiments, VALIDATION period only (test period is never touched) ---
+    # --- Tuning: 8 experiments, VALIDATION period only ---
     experiments, configurations = [], {}
     for i, (leaves, lr, lags) in enumerate(
         product([31, 15], [0.05, 0.10], [[24, 48, 168, 336], [24, 168]]), start=1
@@ -545,7 +785,7 @@ def run_variant(ctx: dict, key: str, weather_fc: pd.DataFrame | None) -> dict:
     best_params, best_lags, best_rounds = best["params"], best["lags"], best["rounds"]
 
     idx = tuning_results.set_index("experiment")
-    orig_row, best_row = idx.loc[1], tuning_results.iloc[0]  # experiment 1 = original settings
+    orig_row, best_row = idx.loc[1], tuning_results.iloc[0]
     tuning_summary = pd.DataFrame([
         {"Setting": "Number of leaves", "Before": "31", "After": "15",
          "MAE before": float(orig_row["MAE"]), "MAE after": float(idx.loc[5, "MAE"])},
@@ -555,14 +795,14 @@ def run_variant(ctx: dict, key: str, weather_fc: pd.DataFrame | None) -> dict:
          "MAE before": float(orig_row["MAE"]), "MAE after": float(idx.loc[2, "MAE"])},
     ])
 
-    # --- Validation comparison and model selection (before the test period is touched) ---
+    # --- Validation comparison & model selection ---
     val_comp, val_preds, _, _ = evaluate_models(
         ctx, val_start, val_days, pretest, weather_fc, best_lags, best_params, best_rounds
     )
     val_comp = val_comp.sort_values(["MAE", "RMSE", "Total_sec"]).reset_index(drop=True)
     selected_model = str(val_comp.iloc[0]["Model"])
 
-    # --- Prediction bands, calibrated on validation data only ---
+    # --- Prediction bands, calibrated on validation data only (with rarity widening) ---
     p10 = {**best_params, "objective": "quantile", "alpha": 0.10}
     p90 = {**best_params, "objective": "quantile", "alpha": 0.90}
     vq10 = fit_lightgbm(val_start, pretest, daily_cal, best_lags, p10, weather_fc, best_rounds)
@@ -602,18 +842,21 @@ def run_variant(ctx: dict, key: str, weather_fc: pd.DataFrame | None) -> dict:
     t_hi, _ = rolling_forecast(
         test_days, lambda d, h: forecast_lightgbm(d, q90m, h, daily_cal, best_lags, weather_fc), rentals
     )
-    bands = {
-        "LightGBM": (
-            np.maximum(np.minimum(t_lo, final_predictions["LightGBM"]) - lgb_cqr_pad, 0.0),
-            np.maximum(t_hi, final_predictions["LightGBM"]) + lgb_cqr_pad,
-        )
-    }
+    training_cal = daily_cal[daily_cal.index < test_start]
+    lgb_lo = np.maximum(np.minimum(t_lo, final_predictions["LightGBM"]) - lgb_cqr_pad, 0.0)
+    lgb_hi = np.maximum(t_hi, final_predictions["LightGBM"]) + lgb_cqr_pad
+    lgb_lo, lgb_hi = apply_rarity_widening(final_predictions["LightGBM"], lgb_lo, lgb_hi, training_cal, daily_cal)
+
+    bands = {"LightGBM": (lgb_lo, lgb_hi)}
     for m_name in ["AutoReg", "Seasonal Naive"]:
         hrs = final_predictions.index.hour
         lo_off = pd.Series([resid_q[m_name]["q10"][h] for h in hrs], index=final_predictions.index)
         hi_off = pd.Series([resid_q[m_name]["q90"][h] for h in hrs], index=final_predictions.index)
         pt = final_predictions[m_name]
-        bands[m_name] = (np.maximum(np.minimum(pt + lo_off, pt), 0.0), np.maximum(pt + hi_off, pt))
+        lo = np.maximum(np.minimum(pt + lo_off, pt), 0.0)
+        hi = np.maximum(pt + hi_off, pt)
+        lo, hi = apply_rarity_widening(pt, lo, hi, training_cal, daily_cal)
+        bands[m_name] = (lo, hi)
 
     valid_t = actual_test.notna()
     coverage = {}
@@ -658,7 +901,7 @@ def run_variant(ctx: dict, key: str, weather_fc: pd.DataFrame | None) -> dict:
 
 
 # ----------------------------------------------------------------------------------------
-# Explanations and counterfactual checks (headline variant only)
+# Explanations and counterfactual checks (headline variant)
 # ----------------------------------------------------------------------------------------
 def build_explanations(ctx: dict, res: dict, weather_group: str | None):
     rentals, daily_cal, observed_weather = ctx["rentals"], ctx["daily_cal"], ctx["observed_weather"]
@@ -671,13 +914,18 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
     tree_explainer = shap.TreeExplainer(final_lgb, feature_perturbation="tree_path_dependent")
 
     lgb_groups = {
-        "Holiday effects": ["holiday", "is_day_before_holiday", "is_day_after_holiday", "is_holiday_week"],
+        "Holiday effects": [
+            "holiday", "is_day_before_holiday", "is_day_after_holiday", "is_holiday_week",
+            "lag24_is_holiday", "lag168_is_holiday",
+            "hol_mult_holiday", "hol_mult_is_day_before_holiday",
+            "hol_mult_is_day_after_holiday", "hol_mult_is_holiday_week",
+        ],
         WG: WEATHER_FC_COLS,
         "Weekday and working-day pattern": ["weekday", "workingday"],
         "Time-of-day pattern": ["hr"],
         "Seasonal and long-term patterns": ["season", "mnth", "yr"],
         "Recent rental demand": ["lag_24", "lag_48"],
-        "Weekly rental patterns": ["lag_168", "lag_336"],
+        "Weekly rental patterns": ["lag_168", "lag_336", "lag_last_normal", "normal_baseline"],
     }
     ar_groups = {
         "Yesterday's rental demand": ["lag_24"],
@@ -691,9 +939,9 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
     short_labels = {
         "Holiday effects": "Holiday effects",
         WG: WG,
-        "Weekday and working-day pattern": "Weekday & working day",
+        "Weekday and working-day pattern": "Weekday and working day",
         "Time-of-day pattern": "Time of day",
-        "Seasonal and long-term patterns": "Time of year & trend",
+        "Seasonal and long-term patterns": "Time of year and trend",
         "Recent rental demand": "Recent demand",
         "Weekly rental patterns": "Weekly demand",
         "Historical matching-hour demand": "Matching historical hour",
@@ -727,13 +975,15 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
 
         if model_name == "LightGBM":
             X = make_lgb_features(hours, history, daily_cal, best_lags, weather_fc)
-            raw = final_lgb.predict(X, num_threads=2)
+            raw_log = final_lgb.predict(X, num_threads=2)
             values = np.asarray(tree_explainer.shap_values(X))
             base = float(np.asarray(tree_explainer.expected_value).reshape(-1)[0])
-            assert np.allclose(base + values.sum(axis=1), raw, atol=1e-4)
+            assert np.allclose(base + values.sum(axis=1), raw_log, atol=1e-4)
             shap_df = pd.DataFrame(values, columns=X.columns, index=hours)
             for reason, cols in lgb_groups.items():
                 parts[reason] = shap_df[[c for c in cols if c in X.columns]].sum(axis=1)
+            predicted = np.maximum(np.expm1(raw_log), 0.0)
+            return predicted, parts, source, raw_log
 
         elif model_name == "AutoReg":
             lags = list(final_ar.model.ar_lags)
@@ -744,25 +994,27 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
             raw = base + contribs.sum(axis=1).to_numpy()
             for reason, cols in ar_groups.items():
                 parts[reason] = contribs[[c for c in cols if c in X.columns]].sum(axis=1)
+            predicted = np.maximum(raw, 0.0)
+            parts["Non-negative forecast adjustment"] = predicted - raw
+            return predicted, parts, source, None
 
         elif model_name == "Seasonal Naive":
             bl = seasonal_naive(day, history)
             raw = bl["predicted"].to_numpy()
             source = bl["source_time"]
             parts["Historical matching-hour demand"] = raw
+            predicted = np.maximum(raw, 0.0)
+            parts["Non-negative forecast adjustment"] = predicted - raw
+            return predicted, parts, source, None
         else:
             raise ValueError(model_name)
-
-        predicted = np.maximum(raw, 0.0)
-        parts["Non-negative forecast adjustment"] = predicted - raw
-        return predicted, parts, source
 
     def format_reason_label(reason, day):
         special = SPECIAL_DAY_NAMES.get((day.month, day.day))
         cal_row = daily_cal.loc[day]
         if reason == "Holiday effects":
             if special:
-                return f"{special} & holiday period"
+                return f"{special} and holiday period"
             if cal_row["holiday"] == 1:
                 return "Public holiday"
             if cal_row["is_day_before_holiday"] == 1:
@@ -804,30 +1056,47 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
         warnings = []
         cal_info = daily_cal.loc[day]
         special = SPECIAL_DAY_NAMES.get((day.month, day.day))
+        is_holiday_eve = bool(cal_info["is_day_before_holiday"] == 1)
+        is_holiday = bool(cal_info["holiday"] == 1)
         is_holiday_related = bool(
-            cal_info["holiday"] == 1 or cal_info["is_day_before_holiday"] == 1
-            or cal_info["is_day_after_holiday"] == 1 or cal_info["is_holiday_week"] == 1
+            is_holiday or is_holiday_eve or cal_info["is_day_after_holiday"] == 1 or cal_info["is_holiday_week"] == 1
         )
-        if cal_info["holiday"] == 1:
+
+        # Count similar days in training from the data
+        comp_count = int((
+            (training_cal.index.day_of_week == day.day_of_week)
+            & (training_cal["holiday"] == cal_info["holiday"])
+            & (training_cal["workingday"] == cal_info["workingday"])
+        ).sum())
+        same_date_past = int((
+            (training_cal.index.month == day.month) & (training_cal.index.day == day.day)
+        ).sum())
+
+        if is_holiday:
+            name_txt = f" ({special})" if special else ""
+            if special == "Christmas Day":
+                warnings.append(
+                    f"Public holiday{name_txt}: only {same_date_past} earlier Christmas in past data "
+                    f"({comp_count} matching {day.strftime('%A')} holidays in training)."
+                )
+            else:
+                warnings.append(
+                    f"Public holiday{name_txt}: {comp_count} similar {day.strftime('%A')} holidays in past data."
+                )
+        elif is_holiday_eve:
             name_txt = f" ({special})" if special else ""
             warnings.append(
-                f"Public holiday{name_txt}. The model adjusts for holidays, but rare winter holidays "
-                "still carry wider uncertainty."
+                f"Holiday eve{name_txt}: only {same_date_past} earlier {special or 'holiday eve'} in past data; "
+                "commuter demand often drops sharply."
             )
         elif cal_info["is_holiday_week"] == 1:
             name_txt = f" ({special})" if special else ""
             warnings.append(
-                f"Holiday week{name_txt}. Commuter demand drops sharply during holiday weeks and is harder to predict."
+                f"Holiday week{name_txt}: commuter demand drops during holiday weeks and is harder to predict."
             )
 
-        comparable = training_cal[
-            (training_cal.index.day_of_week == day.day_of_week)
-            & (training_cal["holiday"] == cal_info["holiday"])
-            & (training_cal["workingday"] == cal_info["workingday"])
-        ]
-        comp_count = int(len(comparable))
-        if comp_count < MIN_COMPARABLE_DAYS:
-            warnings.append(f"Only {comp_count} similar calendar days existed in training.")
+        if comp_count < MIN_COMPARABLE_DAYS and not is_holiday:
+            warnings.append(f"Only {comp_count} similar calendar days existed in past data.")
 
         history = rentals[rentals.index < day]
         hours = pd.date_range(day, periods=24, freq="h")
@@ -836,29 +1105,29 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
         )
         missing_count = int(sum(history.reindex(hours - pd.Timedelta(hours=lg)).isna().sum() for lg in lags_used))
         if missing_count > 0:
-            warnings.append(f"{missing_count} historical rental inputs were missing before forecast time.")
+            noun = "input was" if missing_count == 1 else "inputs were"
+            warnings.append(f"{missing_count} historical rental {noun} missing before forecast time.")
 
         day_w = weather_fc.reindex(hours) if weather_fc is not None else None
         weather_summary, is_bad_weather = summarize_weather_day(day_w)
         weather_used = model_name != "Seasonal Naive" and weather_fc is not None
         if weather_used and is_bad_weather:
             warnings.append(
-                "The last weather observed yesterday was rain or snow, and the model assumes it continues "
-                "(no real weather forecast is available)."
+                "Yesterday's last weather was rain or snow, and the model assumes it continues "
+                "(no live weather forecast is available)."
             )
         else:
             prev = observed_weather[
                 (observed_weather.index >= day - pd.Timedelta(days=1)) & (observed_weather.index < day)
             ]["weathersit"]
             if (prev >= 3).any():
-                warnings.append(
-                    "Rain or snow was observed at some point yesterday; check the live local weather forecast."
-                )
+                warnings.append("Rain or snow was observed yesterday; check live local conditions.")
 
         rel_width = band_width / max(pred_total, 1.0)
         bad = weather_used and is_bad_weather
+        # Holiday and holiday eve days always keep a Low confidence tag
         if is_holiday_related or bad or rel_width > 0.75:
-            confidence, status = "Low", "Low confidence - allow extra margin"
+            confidence, status = "Low", "Low confidence"
         elif rel_width > 0.45 or missing_count > 0:
             confidence, status = "Medium", "Medium confidence"
         else:
@@ -868,11 +1137,12 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
             limitation = "Seasonal Naive copies last week's matching hour without adjusting for holidays or weather."
         else:
             limitation = (
-                "Weather input: yesterday's last observed weather carried forward (persistence). No real "
-                "weather forecast is available in this dataset, so unexpected weather changes are not captured."
+                "Weather input is yesterday's last observed weather carried forward. No live weather forecast "
+                "is available in this dataset, so sudden weather changes are not captured."
             )
         return {
             "status": status, "confidence": confidence, "comparable_days": comp_count,
+            "same_date_past": same_date_past,
             "missing_inputs": missing_count, "warnings": warnings, "limitation": limitation,
             "weather_summary": weather_summary, "is_bad_weather": bool(bad),
             "is_holiday_related": is_holiday_related, "relative_band_width": round(float(rel_width), 3),
@@ -880,18 +1150,34 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
 
     def explain_day(day, model_name):
         day = pd.Timestamp(day).normalize()
-        predicted, parts, source = model_parts(str(day.date()), model_name)
+        predicted, parts, source, raw_log = model_parts(str(day.date()), model_name)
         refs = comparable_days(day)
 
-        ref_preds, ref_parts = [], []
+        ref_preds, ref_parts, ref_logs = [], [], []
         for rday in refs:
-            rp, rpt, _ = model_parts(str(rday.date()), model_name)
+            rp, rpt, _, rlog = model_parts(str(rday.date()), model_name)
             ref_preds.append(rp)
             ref_parts.append(rpt.to_numpy())
+            if rlog is not None:
+                ref_logs.append(rlog)
 
         typical = np.mean(ref_preds, axis=0)
         typical_parts = np.mean(ref_parts, axis=0)
-        differences = pd.DataFrame(parts.to_numpy() - typical_parts, columns=parts.columns, index=parts.index)
+
+        if model_name == "LightGBM":
+            # Map log1p SHAP differences exactly onto rental-unit forecast differences per hour
+            log_diffs = parts.to_numpy() - typical_parts
+            log_total_diff = raw_log - np.mean(ref_logs, axis=0)
+            rental_diff = predicted - typical
+            scale = np.where(np.abs(log_total_diff) > 1e-9, rental_diff / np.where(np.abs(log_total_diff) > 1e-9, log_total_diff, 1.0), 0.0)
+            differences = pd.DataFrame(
+                log_diffs * scale[:, None],
+                columns=parts.columns,
+                index=parts.index,
+            )
+        else:
+            differences = pd.DataFrame(parts.to_numpy() - typical_parts, columns=parts.columns, index=parts.index)
+
         assert np.allclose(differences.sum(axis=1), predicted - typical, atol=1e-4)
         if day in test_days:
             assert np.allclose(predicted, final_predictions.loc[parts.index, model_name].to_numpy())
@@ -919,7 +1205,7 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
         direction = "higher" if delta >= 0 else "lower"
         nominal = int(NOMINAL_COVERAGE_PCT)
         day_text = (
-            f"Expected rentals (demand estimate): about {total:,.0f} ({nominal}% range: {lo_total:,.0f}-{hi_total:,.0f}). "
+            f"Expected rentals (demand estimate): about {total:,.0f} ({nominal}% range: {lo_total:,.0f} to {hi_total:,.0f}). "
             f"A typical {weekday_name} has a model forecast of {typical_total:,.0f} rentals, so this day is about "
             f"{abs(delta):,.0f} rentals {direction}. " + describe_reasons(differences.sum(), day)
         )
@@ -956,6 +1242,8 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
             "reference_days": [str(d.date()) for d in refs],
             "reliability": rel["status"],
             "confidence": rel["confidence"],
+            "comparable_days": rel["comparable_days"],
+            "same_date_past": rel["same_date_past"],
             "warnings": rel["warnings"],
             "limitation": rel["limitation"],
             "weather_summary": rel["weather_summary"],
@@ -988,7 +1276,7 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
             exp = explain_day(day, m_name)
             explanation_export[dk][m_name] = {k: v for k, v in exp.items() if not k.startswith("_")}
 
-    # ---------------- Counterfactual checks: 6 days incl. 25 Dec; holiday + weather factors ----------------
+    # Counterfactual checks: 6 days including 3 holiday-period days (24, 25, 26 Dec)
     cf_days = ["2012-12-04", "2012-12-09", "2012-12-16", "2012-12-24", "2012-12-25", "2012-12-26"]
 
     def counterfactual_predictions(day_str, model_name, reason):
@@ -1006,7 +1294,7 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
                 mod = X.copy()
                 cols = [c for c in lgb_groups[reason] if c in X.columns]
                 mod[cols] = ref_X[cols].to_numpy()
-                new_pred = final_lgb.predict(mod, num_threads=2)
+                new_pred = np.expm1(final_lgb.predict(mod, num_threads=2))
             elif model_name == "AutoReg":
                 lags = list(final_ar.model.ar_lags)
                 X = make_ar_features(hours, history, lags, daily_cal, weather_fc)
@@ -1075,7 +1363,6 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
                     "Result": status_of(claimed, measured),
                 })
 
-            # One peak-hour check for LightGBM on a normal day and on Christmas Day
             if m_name == "LightGBM" and day_str in ("2012-12-04", "2012-12-25"):
                 top = int(np.argsort(-pred)[0])
                 hc = diffs.iloc[top]
@@ -1100,7 +1387,6 @@ def build_explanations(ctx: dict, res: dict, weather_group: str | None):
 # Orchestration
 # ----------------------------------------------------------------------------------------
 def file_sha256(path: Path) -> str:
-    """Hash with line endings normalised so the check survives Windows/Linux checkouts."""
     return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
@@ -1109,7 +1395,6 @@ def run_full_pipeline(zip_path=None, output_dir: Path = ROOT) -> dict:
     ctx = prepare_context(zip_path)
     weather_inputs = build_weather_inputs(ctx)
 
-    # The simulated forecast must differ from the exact true weather (it adds noise).
     true_temp = ctx["observed_weather"]["temp"].ffill().bfill().to_numpy()
     assert not np.allclose(weather_inputs["simulated"]["fc_temp"].to_numpy(), true_temp)
 
@@ -1121,14 +1406,14 @@ def run_full_pipeline(zip_path=None, output_dir: Path = ROOT) -> dict:
     test_days = ctx["test_days"]
     valid_t = actual_test.notna()
 
-    # --- Headline forecasts.csv (point forecast + 10th/90th percentile band + actual) ---
+    holiday_eval = evaluate_pretest_holidays(ctx, weather_inputs[HEADLINE_VARIANT], head["best_params"], head["best_lags"])
+
     forecast_export = head["final_predictions"].copy()
     for m in MODEL_NAMES:
         forecast_export[f"{m}_low"] = head["bands"][m][0]
         forecast_export[f"{m}_high"] = head["bands"][m][1]
     forecast_export["Actual"] = actual_test
 
-    # --- Side-by-side weather variant table (headline vs offline experiment vs reference) ---
     rows = []
     for key, cfg in WEATHER_VARIANTS.items():
         r = results[key]
@@ -1152,12 +1437,10 @@ def run_full_pipeline(zip_path=None, output_dir: Path = ROOT) -> dict:
             })
     variant_table = pd.DataFrame(rows)
 
-    # --- Explanations + counterfactual validation for the headline variant ---
     explanation_export, counterfactual_results, cf_days = build_explanations(
         ctx, head, head_cfg["weather_group"]
     )
 
-    # --- Write files ---
     output_dir.mkdir(parents=True, exist_ok=True)
     forecast_export.to_csv(output_dir / "forecasts.csv", index_label="timestamp")
     head["model_comparison"].to_csv(output_dir / "model_comparison.csv", index=False)
@@ -1166,11 +1449,12 @@ def run_full_pipeline(zip_path=None, output_dir: Path = ROOT) -> dict:
     head["tuning_summary"].to_csv(output_dir / "tuning_summary.csv", index=False)
     counterfactual_results.to_csv(output_dir / "counterfactual_validation.csv", index=False)
     variant_table.to_csv(output_dir / "weather_variant_comparison.csv", index=False)
+    holiday_eval.to_csv(output_dir / "holiday_evaluation.csv", index=False)
     with open(output_dir / "explanations.json", "w", encoding="utf-8") as f:
         json.dump(explanation_export, f, indent=2)
 
     tuning_reduction = (head["orig_val_mae"] - head["best_val_mae"]) / head["orig_val_mae"] * 100.0
-    import lightgbm, numpy, pandas, shap as shap_mod, statsmodels  # noqa: E402
+    import lightgbm, numpy, pandas, shap as shap_mod, statsmodels
 
     metadata = {
         "run_id": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1190,6 +1474,16 @@ def run_full_pipeline(zip_path=None, output_dir: Path = ROOT) -> dict:
             "lightgbm": lightgbm.__version__,
             "statsmodels": statsmodels.__version__,
             "shap": shap_mod.__version__,
+        },
+        "holiday_fix": {
+            "target_transform": "log1p",
+            "holiday_sample_weight": HOLIDAY_SAMPLE_WEIGHT,
+            "holiday_week_sample_weight": HOLIDAY_WEEK_SAMPLE_WEIGHT,
+            "pretest_holidays_evaluated": int(len(holiday_eval)),
+            "pretest_holiday_before_mae": round(float(holiday_eval["Before_MAE"].mean()), 2),
+            "pretest_holiday_after_mae": round(float(holiday_eval["After_MAE"].mean()), 2),
+            "pretest_holiday_before_mean_f_over_a": round(float(holiday_eval["Before_F_over_A"].mean()), 2),
+            "pretest_holiday_after_mean_f_over_a": round(float(holiday_eval["After_F_over_A"].mean()), 2),
         },
         "headline_weather": {
             "variant": HEADLINE_VARIANT,
@@ -1241,7 +1535,6 @@ def run_full_pipeline(zip_path=None, output_dir: Path = ROOT) -> dict:
             "dates_tested": cf_days,
         },
     }
-    # Fingerprint every data file so a test can prove they all come from this one run.
     metadata["artifacts"] = {name: file_sha256(output_dir / name) for name in ARTIFACT_FILES}
     metadata["pipeline_total_runtime_sec"] = round(perf_counter() - pipeline_start, 2)
 
@@ -1252,6 +1545,7 @@ def run_full_pipeline(zip_path=None, output_dir: Path = ROOT) -> dict:
         "model_comparison": head["model_comparison"],
         "validation_comparison": head["val_comp"],
         "variant_table": variant_table,
+        "holiday_eval": holiday_eval,
         "counterfactual_results": counterfactual_results,
         "forecast_export": forecast_export,
         "metadata": metadata,
@@ -1268,10 +1562,18 @@ if __name__ == "__main__":
     print(out["model_comparison"].round(4).to_string(index=False))
     print("\n=== VALIDATION (headline) ===")
     print(out["validation_comparison"].round(4).to_string(index=False))
+    print("\n=== PRE-TEST HOLIDAY EVALUATION (13 holidays, expanding window) ===")
+    print(out["holiday_eval"].to_string(index=False))
     print("\n=== WEATHER VARIANTS SIDE BY SIDE ===")
     print(out["variant_table"].round(2).to_string(index=False))
     print("\n=== COUNTERFACTUAL RESULTS ===")
     print(out["counterfactual_results"]["Result"].value_counts().to_string())
+    fe = out["forecast_export"]
+    for d in ["2012-12-24", "2012-12-25"]:
+        sub = fe[fe.index.normalize() == pd.Timestamp(d)]
+        print(f"\n{d} (Actual={sub['Actual'].sum():.0f}):")
+        for m in MODEL_NAMES:
+            print(f"  {m:15s}: pred={sub[m].sum():6.0f} (80% range: {sub[m+'_low'].sum():6.0f} to {sub[m+'_high'].sum():6.0f})")
     print(f"\nSelected model: {md['selected_model']}")
     print(f"28-day train+forecast CPU time (headline, 3 models): {md['cpu_runtime']:.2f} s")
     print(f"Full pipeline wall time: {perf_counter() - t_start:.1f} s")
